@@ -26,7 +26,6 @@ HEADERS = {
     ),
 }
 TIMEOUT = 20
-_today = date.today().isoformat
 
 
 # -----------------------------------------------------------------------
@@ -196,25 +195,38 @@ def _fetch_workday(token: dict) -> list[dict]:
     tenant = token.get("tenant", "")
     dc = token.get("dc", "wd3")
     site = token.get("site", "")
+    base_url = f"https://{tenant}.{dc}.myworkdayjobs.com"
 
-    # The Workday CXS API endpoint
-    api_url = f"https://{tenant}.{dc}.myworkdayjobs.com/wday/cxs/{tenant}/{site}/jobs"
+    # Workday CXS path has two common patterns; try both
+    api_candidates = [
+        f"{base_url}/wday/cxs/{tenant}/{site}/jobs",
+        f"{base_url}/wday/cxs/{site}/jobs",
+    ]
 
     payload = {"limit": 100, "offset": 0, "searchText": ""}
-    resp = requests.post(
-        api_url,
-        json=payload,
-        headers={**HEADERS, "Content-Type": "application/json"},
-        timeout=TIMEOUT,
-    )
-    resp.raise_for_status()
+    data = None
+    for api_url in api_candidates:
+        try:
+            resp = requests.post(
+                api_url,
+                json=payload,
+                headers={**HEADERS, "Content-Type": "application/json"},
+                timeout=TIMEOUT,
+            )
+            if resp.status_code == 200:
+                data = resp.json()
+                break
+        except requests.RequestException:
+            continue
 
-    base_url = f"https://{tenant}.{dc}.myworkdayjobs.com"
+    if data is None:
+        raise RuntimeError(f"All Workday API endpoints failed for tenant={tenant}")
+
     jobs = []
-    for j in resp.json().get("jobPostings", []):
+    for j in data.get("jobPostings", []):
         path = j.get("externalPath", "")
-        bullet = j.get("bulletFields", [])
-        ats_id = bullet[0] if bullet else path.split("/")[-1]
+        # externalPath is the canonical job ID for Workday
+        ats_id = path.split("/")[-1] if path else ""
         jobs.append(
             {
                 "title": j.get("title", ""),

@@ -6,9 +6,10 @@ venv/
 .env
 *.log
 
-# Runtime state and cache (tracked via .gitkeep only)
+# Runtime state and cache (directories tracked via .gitkeep only)
 cache/careers_map.json
 state/seen_jobs.json
+state/pending_email.json
 logs/run_*.log
 logs/cron.log
 

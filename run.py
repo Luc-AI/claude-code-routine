@@ -191,6 +191,14 @@ def main() -> None:
         log.info("[DRY-RUN] State not written.")
 
     # ------------------------------------------------------------------
+    # If GMAIL_SEND_MODE=pending (default), a pending_email.json was written.
+    # Signal to the Claude Code session to pick it up via the Gmail connector.
+    # ------------------------------------------------------------------
+    pending_path = os.path.join("state", "pending_email.json")
+    if emailed and os.path.exists(pending_path):
+        log.info(f"[GMAIL CONNECTOR] pending email staged at {pending_path}")
+
+    # ------------------------------------------------------------------
     # Human-readable summary (stdout + log)
     # ------------------------------------------------------------------
     dry_label = " [DRY-RUN]" if args.dry_run else ""
