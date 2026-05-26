@@ -66,6 +66,17 @@ def main() -> None:
         metavar="PATH",
         help="Path to the seen-jobs state file (default: state/seen_jobs.json)",
     )
+    parser.add_argument(
+        "--output-email",
+        metavar="PATH",
+        default=None,
+        help=(
+            "Write the composed email (subject + body) as JSON to PATH instead of "
+            "sending it. Implies --dry-run behaviour for the send step; state IS "
+            "still written. Useful when the Gmail send is handled externally "
+            "(e.g. via the Gmail MCP connector in a Claude Code session)."
+        ),
+    )
     args = parser.parse_args()
 
     log_path, log = _setup_logging()
@@ -147,6 +158,7 @@ def main() -> None:
         update_state,
         send_digest,
         preview_digest,
+        write_pending_email,
     )
 
     is_first_run = not os.path.exists(args.state)
@@ -169,7 +181,13 @@ def main() -> None:
 
     emailed = False
     if new_jobs and not is_first_run:
-        if args.dry_run:
+        if args.output_email:
+            write_pending_email(new_jobs, unresolved_names, total_checked, args.output_email)
+            log.info(
+                f"[OUTPUT-EMAIL] Email composed and written to '{args.output_email}'. "
+                "Send it via the Gmail connector (e.g. mcp__Gmail__create_draft)."
+            )
+        elif args.dry_run:
             preview_digest(new_jobs, unresolved_names, total_checked)
             log.info("[DRY-RUN] Email preview printed above; nothing sent.")
         else:
@@ -180,7 +198,7 @@ def main() -> None:
                 log.error(f"Failed to send digest email: {e}")
 
     # ------------------------------------------------------------------
-    # Update state (skip on dry-run and first-run seeding intentionally
+    # Update state (skip on dry-run; first-run seeding intentionally
     # writes state so the next real run has a baseline)
     # ------------------------------------------------------------------
     if not args.dry_run:
@@ -197,6 +215,7 @@ def main() -> None:
     seed_label = " [SEEDING]" if is_first_run else ""
     email_status = (
         "yes" if emailed
+        else f"written to {args.output_email}" if args.output_email and new_jobs and not is_first_run
         else "skipped (dry-run)" if args.dry_run
         else "skipped (first run)" if is_first_run
         else "no (0 new jobs)"

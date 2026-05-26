@@ -152,12 +152,15 @@ def _sniff_ats_from_page(url: str) -> tuple[str | None, object, bool]:
 
     soup = BeautifulSoup(resp.text, "lxml")
 
-    # Scan links
-    for tag in soup.find_all(["a", "iframe", "link"], href=True, src=True):
-        href = tag.get("href") or tag.get("src") or ""
-        ats, token = detect_ats_from_url(href)
-        if ats:
-            return ats, token, False
+    # Scan href attributes (a, link) and src attributes (iframe, script) separately.
+    # Using a single find_all with both href=True and src=True would require BOTH
+    # attributes on the same element, missing almost all <a> tags.
+    for attr in ("href", "src"):
+        for tag in soup.find_all(True, attrs={attr: True}):
+            val = tag.get(attr) or ""
+            ats, token = detect_ats_from_url(val)
+            if ats:
+                return ats, token, False
 
     # Also scan all text for ATS domain mentions (some pages embed them in JS)
     for pattern, ats, group in ATS_URL_PATTERNS:

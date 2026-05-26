@@ -134,6 +134,8 @@ def _compose_digest(
     lines.append(
         f"Geprueft: {total_checked} Firma(en)  |  "
         f"Nicht erreichbar: {n_unreachable} (siehe unten)"
+        if n_unreachable
+        else f"Geprueft: {total_checked} Firma(en)  |  Alle erreichbar"
     )
 
     if unresolved_companies:
@@ -175,3 +177,29 @@ def preview_digest(
     print("-" * 70)
     print(body)
     print("=" * 70)
+
+
+def write_pending_email(
+    new_jobs: list[dict],
+    unresolved_companies: list[str],
+    total_checked: int,
+    path: str,
+) -> None:
+    """
+    Write the composed email as JSON to `path` instead of sending it.
+    Intended for use with the Gmail MCP connector: after running with
+    --output-email, read the file and call mcp__Gmail__create_draft with
+    the `to`, `subject`, and `body` fields.
+    """
+    subject, body = _compose_digest(new_jobs, unresolved_companies, total_checked)
+    payload = {
+        "to": [RECIPIENT],
+        "subject": subject,
+        "body": body,
+        "new_job_count": len(new_jobs),
+        "composed_at": date.today().isoformat(),
+    }
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2, ensure_ascii=False)
+    log.info(f"Pending email written to '{path}' ({len(new_jobs)} new job(s))")
