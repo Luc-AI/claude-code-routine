@@ -132,15 +132,16 @@ def _compose_digest(
 
     n_unreachable = len(unresolved_companies)
     lines.append(
-        f"Geprueft: {total_checked} Firma(en)  |  "
+        f"Geprüft: {total_checked} Firma(en)  |  "
         f"Nicht erreichbar: {n_unreachable} (siehe unten)"
     )
 
     if unresolved_companies:
         lines.append("")
-        lines.append("Nicht pruefbar diesen Run:")
+        lines.append("Nicht prüfbar diesen Run:")
         for name in sorted(unresolved_companies):
             lines.append(f"  - {name}")
+
 
     return subject, "\n".join(lines)
 
