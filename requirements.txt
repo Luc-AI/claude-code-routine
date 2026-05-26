@@ -10,8 +10,9 @@ lxml==5.3.0
 # Web search (DuckDuckGo, no API key required)
 duckduckgo-search==6.3.7
 
-# Gmail API
-google-api-python-client==2.148.0
-google-auth==2.37.0
-google-auth-httplib2==0.2.0
-google-auth-oauthlib==1.2.1
+# Optional: Google OAuth2 Gmail sender (only needed for standalone cron mode).
+# Not required when running via Claude Code (email is sent via the Gmail MCP connector).
+# google-api-python-client==2.148.0
+# google-auth==2.37.0
+# google-auth-httplib2==0.2.0
+# google-auth-oauthlib==1.2.1

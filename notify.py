@@ -27,6 +27,7 @@ log = logging.getLogger(__name__)
 
 RECIPIENT = "heer.luca@gmail.com"
 STATE_PRUNE_DAYS = 60
+PENDING_EMAIL_PATH = "logs/pending_email.json"
 
 
 # -----------------------------------------------------------------------
@@ -124,7 +125,7 @@ def _compose_digest(
         lines.append(f"-- {company} --")
         for job in by_company[company]:
             loc = job.get("location") or "Standort unbekannt"
-            lines.append(f"  * {job['title']} | {loc}")
+            lines.append(f"  • {job['title']} · {loc}")
             url = job.get("url", "").strip()
             if url:
                 lines.append(f"    {url}")
@@ -132,7 +133,7 @@ def _compose_digest(
 
     n_unreachable = len(unresolved_companies)
     lines.append(
-        f"Geprueft: {total_checked} Firma(en)  |  "
+        f"Geprueft: {total_checked} Firma(en)  "
         f"Nicht erreichbar: {n_unreachable} (siehe unten)"
     )
 
@@ -153,13 +154,27 @@ def send_digest(
     new_jobs: list[dict],
     unresolved_companies: list[str],
     total_checked: int,
-) -> None:
-    """Compose and send the digest email. Raises on send failure."""
-    from gmail_send import send_email  # import here to keep dry-run clean
-
+) -> str:
+    """
+    Write the email payload to logs/pending_email.json for the Claude Code
+    session to pick up and send via the Gmail MCP connector.
+    Returns the path of the pending file.
+    """
     subject, body = _compose_digest(new_jobs, unresolved_companies, total_checked)
-    send_email(RECIPIENT, subject, body)
-    log.info(f"Digest sent: {len(new_jobs)} new job(s) -> {RECIPIENT}")
+    payload = {
+        "to": RECIPIENT,
+        "subject": subject,
+        "body": body,
+        "new_job_count": len(new_jobs),
+    }
+    os.makedirs(os.path.dirname(PENDING_EMAIL_PATH), exist_ok=True)
+    with open(PENDING_EMAIL_PATH, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2, ensure_ascii=False)
+    log.info(
+        f"Email payload written to {PENDING_EMAIL_PATH} "
+        f"({len(new_jobs)} new job(s) -> {RECIPIENT})"
+    )
+    return PENDING_EMAIL_PATH
 
 
 def preview_digest(

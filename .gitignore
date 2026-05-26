@@ -11,6 +11,7 @@ cache/careers_map.json
 state/seen_jobs.json
 logs/run_*.log
 logs/cron.log
+logs/pending_email.json
 
 # Spreadsheet (user places this; do not commit)
 companies.xlsx

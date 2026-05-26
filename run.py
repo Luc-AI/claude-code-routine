@@ -138,7 +138,7 @@ def main() -> None:
         )
 
     # ------------------------------------------------------------------
-    # Step 5: Diff against state; notify if new jobs found
+    # Step 5: Diff against state; write pending email if new jobs found
     # ------------------------------------------------------------------
     from notify import (
         load_state,
@@ -147,6 +147,7 @@ def main() -> None:
         update_state,
         send_digest,
         preview_digest,
+        PENDING_EMAIL_PATH,
     )
 
     is_first_run = not os.path.exists(args.state)
@@ -167,20 +168,19 @@ def main() -> None:
     else:
         log.info(f"New jobs to report: {len(new_jobs)}")
 
-    emailed = False
+    pending_email_path: str | None = None
     if new_jobs and not is_first_run:
         if args.dry_run:
             preview_digest(new_jobs, unresolved_names, total_checked)
             log.info("[DRY-RUN] Email preview printed above; nothing sent.")
         else:
             try:
-                send_digest(new_jobs, unresolved_names, total_checked)
-                emailed = True
+                pending_email_path = send_digest(new_jobs, unresolved_names, total_checked)
             except Exception as e:
-                log.error(f"Failed to send digest email: {e}")
+                log.error(f"Failed to write pending email: {e}")
 
     # ------------------------------------------------------------------
-    # Update state (skip on dry-run and first-run seeding intentionally
+    # Update state (skip on dry-run; first-run seeding intentionally
     # writes state so the next real run has a baseline)
     # ------------------------------------------------------------------
     if not args.dry_run:
@@ -195,12 +195,15 @@ def main() -> None:
     # ------------------------------------------------------------------
     dry_label = " [DRY-RUN]" if args.dry_run else ""
     seed_label = " [SEEDING]" if is_first_run else ""
-    email_status = (
-        "yes" if emailed
-        else "skipped (dry-run)" if args.dry_run
-        else "skipped (first run)" if is_first_run
-        else "no (0 new jobs)"
-    )
+
+    if pending_email_path:
+        email_status = f"pending -> {pending_email_path}"
+    elif args.dry_run:
+        email_status = "skipped (dry-run)"
+    elif is_first_run:
+        email_status = "skipped (first run)"
+    else:
+        email_status = "no (0 new jobs)"
 
     summary = [
         "",
@@ -213,12 +216,16 @@ def main() -> None:
         f"  Total postings:        {len(all_jobs)}",
         f"  PM/PO matches:         {len(matched_jobs)}",
         f"  New (not seen before): {len(new_jobs)}",
-        f"  Email sent:            {email_status}",
+        f"  Email status:          {email_status}",
         f"  Log:                   {log_path}",
         "=" * 62,
     ]
     print("\n".join(summary))
     log.info("Run complete.")
+
+    # Signal to the caller (Claude Code session) that a pending email exists
+    if pending_email_path:
+        print(f"\nPENDING_EMAIL: {pending_email_path}")
 
 
 if __name__ == "__main__":
