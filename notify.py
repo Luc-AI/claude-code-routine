@@ -13,6 +13,10 @@ State file (state/seen_jobs.json) schema per entry:
     }
   }
 
+Email sending is handled by the Gmail connector (MCP).  run.py writes
+state/pending_email.json; the orchestrating Claude Code session picks it
+up and calls mcp__Gmail__create_draft.
+
 Jobs not seen for STATE_PRUNE_DAYS days are pruned so they can re-alert
 if a company re-posts the same role later.
 """
@@ -26,6 +30,7 @@ from datetime import date, timedelta
 log = logging.getLogger(__name__)
 
 RECIPIENT = "heer.luca@gmail.com"
+PENDING_EMAIL_PATH = "state/pending_email.json"
 STATE_PRUNE_DAYS = 60
 
 
@@ -149,17 +154,25 @@ def _compose_digest(
 # Public interface
 # -----------------------------------------------------------------------
 
-def send_digest(
+def save_pending_email(
     new_jobs: list[dict],
     unresolved_companies: list[str],
     total_checked: int,
-) -> None:
-    """Compose and send the digest email. Raises on send failure."""
-    from gmail_send import send_email  # import here to keep dry-run clean
+) -> str:
+    """
+    Write the digest to state/pending_email.json for the Gmail connector.
 
+    The orchestrating Claude Code session reads this file and calls
+    mcp__Gmail__create_draft to deliver the draft to the recipient's inbox.
+    Returns the path written.
+    """
     subject, body = _compose_digest(new_jobs, unresolved_companies, total_checked)
-    send_email(RECIPIENT, subject, body)
-    log.info(f"Digest sent: {len(new_jobs)} new job(s) -> {RECIPIENT}")
+    os.makedirs(os.path.dirname(PENDING_EMAIL_PATH) or ".", exist_ok=True)
+    payload = {"to": RECIPIENT, "subject": subject, "body": body}
+    with open(PENDING_EMAIL_PATH, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2, ensure_ascii=False)
+    log.info(f"Email queued ({len(new_jobs)} new job(s)) -> {PENDING_EMAIL_PATH}")
+    return PENDING_EMAIL_PATH
 
 
 def preview_digest(

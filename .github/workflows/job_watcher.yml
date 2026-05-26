@@ -1,0 +1,64 @@
+name: PM/PO Job Watcher
+
+on:
+  schedule:
+    # 07:00 Europe/Zurich (CET = UTC+1). Adjust to 06:00 UTC if running in CEST (UTC+2).
+    - cron: '0 6 * * *'
+  workflow_dispatch:  # allow manual trigger from the Actions tab
+
+jobs:
+  watch-jobs:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # needed to commit updated state/cache back to the repo
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run job watcher and deliver via Gmail connector
+        uses: anthropic/claude-code-action@v1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          # The Gmail MCP connector must be configured in the Claude Code
+          # environment for this action (see README.md -> Gmail connector setup).
+          prompt: |
+            Run the Swiss Fintech PM/PO job watcher:
+
+            1. Execute: python run.py
+               This discovers new PM/PO postings, updates state/seen_jobs.json,
+               and writes state/pending_email.json if there are new jobs to report.
+
+            2. If the file state/pending_email.json exists:
+               a. Read its JSON content (fields: "to", "subject", "body").
+               b. Create a Gmail draft using the Gmail connector:
+                  Call mcp__Gmail__create_draft with:
+                    to=[<value of "to" field>]
+                    subject=<value of "subject" field>
+                    body=<value of "body" field>
+               c. Log the draft ID returned.
+               d. Delete state/pending_email.json.
+
+            3. Commit and push any changes to state/ and cache/:
+               git config user.name "PM/PO Job Watcher"
+               git config user.email "noreply@github.com"
+               git add state/ cache/
+               git diff --staged --quiet || (git commit -m "chore: update job watcher state [skip ci]" && git push)
+
+      - name: Upload run log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: run-log-${{ github.run_id }}
+          path: logs/
+          retention-days: 14

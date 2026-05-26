@@ -145,8 +145,9 @@ def main() -> None:
         save_state,
         compute_new_jobs,
         update_state,
-        send_digest,
+        save_pending_email,
         preview_digest,
+        PENDING_EMAIL_PATH,
     )
 
     is_first_run = not os.path.exists(args.state)
@@ -167,20 +168,24 @@ def main() -> None:
     else:
         log.info(f"New jobs to report: {len(new_jobs)}")
 
-    emailed = False
+    email_queued = False
     if new_jobs and not is_first_run:
         if args.dry_run:
             preview_digest(new_jobs, unresolved_names, total_checked)
-            log.info("[DRY-RUN] Email preview printed above; nothing sent.")
+            log.info("[DRY-RUN] Email preview printed above; nothing queued.")
         else:
             try:
-                send_digest(new_jobs, unresolved_names, total_checked)
-                emailed = True
+                pending_path = save_pending_email(new_jobs, unresolved_names, total_checked)
+                email_queued = True
+                log.info(
+                    f"Pending email written to {pending_path}. "
+                    "The Gmail connector (mcp__Gmail__create_draft) will pick this up."
+                )
             except Exception as e:
-                log.error(f"Failed to send digest email: {e}")
+                log.error(f"Failed to write pending email: {e}")
 
     # ------------------------------------------------------------------
-    # Update state (skip on dry-run and first-run seeding intentionally
+    # Update state (skip on dry-run; first-run seeding intentionally
     # writes state so the next real run has a baseline)
     # ------------------------------------------------------------------
     if not args.dry_run:
@@ -196,7 +201,7 @@ def main() -> None:
     dry_label = " [DRY-RUN]" if args.dry_run else ""
     seed_label = " [SEEDING]" if is_first_run else ""
     email_status = (
-        "yes" if emailed
+        f"queued -> {PENDING_EMAIL_PATH}" if email_queued
         else "skipped (dry-run)" if args.dry_run
         else "skipped (first run)" if is_first_run
         else "no (0 new jobs)"
@@ -213,7 +218,7 @@ def main() -> None:
         f"  Total postings:        {len(all_jobs)}",
         f"  PM/PO matches:         {len(matched_jobs)}",
         f"  New (not seen before): {len(new_jobs)}",
-        f"  Email sent:            {email_status}",
+        f"  Email:                 {email_status}",
         f"  Log:                   {log_path}",
         "=" * 62,
     ]

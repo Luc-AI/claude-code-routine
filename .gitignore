@@ -9,6 +9,8 @@ venv/
 # Runtime state and cache (tracked via .gitkeep only)
 cache/careers_map.json
 state/seen_jobs.json
+# pending_email.json is transient within one workflow run; do not commit
+state/pending_email.json
 logs/run_*.log
 logs/cron.log
 
