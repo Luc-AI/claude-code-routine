@@ -64,18 +64,7 @@ DENYLIST_PATTERNS: list[tuple[str, str]] = [
 # Covers English and German variants. Add more as needed.
 # ============================================================
 ALLOWLIST_PATTERNS: list[tuple[str, str]] = [
-    # Core English titles
-    (r"\bproduct\s+manager\b",             "Product Manager"),
-    (r"\bproduct\s+owner\b",               "Product Owner"),
-
-    # Seniority-prefixed variants (PM)
-    (r"\bsenior\s+product\s+manager\b",    "Senior Product Manager"),
-    (r"\blead\s+product\s+manager\b",      "Lead Product Manager"),
-    (r"\bprincipal\s+product\s+manager\b", "Principal Product Manager"),
-    (r"\bstaff\s+product\s+manager\b",     "Staff Product Manager"),
-    (r"\bgroup\s+product\s+manager\b",     "Group Product Manager"),
-
-    # Leadership titles
+    # Leadership titles (checked first -- most specific)
     (r"\bhead\s+of\s+product\b",           "Head of Product"),
     (r"\bdirector\s+of\s+product\b",       "Director of Product"),
     (r"\bvp\s+(?:of\s+)?product\b",        "VP of Product"),
@@ -83,7 +72,14 @@ ALLOWLIST_PATTERNS: list[tuple[str, str]] = [
     (r"\bchief\s+product\s+officer\b",     "Chief Product Officer"),
     (r"\bcpo\b",                           "CPO"),
 
-    # Domain-specific PM titles
+    # Seniority-prefixed PM variants (before generic "product manager")
+    (r"\bsenior\s+product\s+manager\b",    "Senior Product Manager"),
+    (r"\blead\s+product\s+manager\b",      "Lead Product Manager"),
+    (r"\bprincipal\s+product\s+manager\b", "Principal Product Manager"),
+    (r"\bstaff\s+product\s+manager\b",     "Staff Product Manager"),
+    (r"\bgroup\s+product\s+manager\b",     "Group Product Manager"),
+
+    # Domain-specific PM titles (before generic "product manager")
     (r"\bdigital\s+product\s+manager\b",   "Digital Product Manager"),
     (r"\btechnical\s+product\s+manager\b", "Technical Product Manager"),
     (r"\bplatform\s+product\s+manager\b",  "Platform Product Manager"),
@@ -100,9 +96,13 @@ ALLOWLIST_PATTERNS: list[tuple[str, str]] = [
     (r"\bproduct\s+owner\s*[:/]?in\b",     "Product Owner:in"),
     (r"\bproduktverantwortlich\w*\b",      "Produktverantwortliche(r)"),
 
-    # "Product" as the last word in a title (e.g. "Manager Product")
+    # Reversed word order
     (r"\bmanager\s+product\b",             "Manager Product (reversed)"),
     (r"\bowner,?\s+product\b",             "Owner, Product (reversed)"),
+
+    # Core catch-alls (last -- any remaining "product manager/owner" title)
+    (r"\bproduct\s+manager\b",             "Product Manager"),
+    (r"\bproduct\s+owner\b",               "Product Owner"),
 ]
 
 
