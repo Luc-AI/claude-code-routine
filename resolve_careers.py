@@ -152,9 +152,11 @@ def _sniff_ats_from_page(url: str) -> tuple[str | None, object, bool]:
 
     soup = BeautifulSoup(resp.text, "lxml")
 
-    # Scan links
-    for tag in soup.find_all(["a", "iframe", "link"], href=True, src=True):
+    # Scan links and embeds - check href OR src independently
+    for tag in soup.find_all(["a", "iframe", "link"]):
         href = tag.get("href") or tag.get("src") or ""
+        if not href:
+            continue
         ats, token = detect_ats_from_url(href)
         if ats:
             return ats, token, False
@@ -219,6 +221,13 @@ def _probe_domain_for_careers(company: str) -> str | None:
                 )
                 if resp.status_code == 200:
                     return resp.url
+                # Some servers reject HEAD (405/403); fall back to GET
+                if resp.status_code in (405, 403):
+                    resp2 = requests.get(
+                        url, headers=HEADERS, timeout=8, allow_redirects=True
+                    )
+                    if resp2.status_code == 200:
+                        return resp2.url
             except requests.RequestException:
                 continue
     return None

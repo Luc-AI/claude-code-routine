@@ -26,7 +26,6 @@ HEADERS = {
     ),
 }
 TIMEOUT = 20
-_today = date.today().isoformat
 
 
 # -----------------------------------------------------------------------
@@ -372,10 +371,14 @@ def fetch_jobs_for_company(resolved: dict) -> list[dict]:
         fetcher = _ATS_FETCHERS.get(ats)
         if fetcher:
             raw = fetcher(token)
-        elif ats == "generic_html" and url:
+        elif ats in ("generic_html", None) and url:
+            raw = _fetch_generic_html(url)
+        elif url:
+            # Unknown ATS type: fall back to HTML scraping of the careers URL
+            log.warning(f"{company}: unhandled ATS type '{ats}', falling back to HTML scraping")
             raw = _fetch_generic_html(url)
         else:
-            log.warning(f"{company}: unhandled ATS type '{ats}'")
+            log.warning(f"{company}: unhandled ATS type '{ats}' with no fallback URL")
             return []
     except Exception as e:
         raise RuntimeError(f"{company} ({ats}): {e}") from e
