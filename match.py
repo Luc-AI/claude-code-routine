@@ -64,41 +64,43 @@ DENYLIST_PATTERNS: list[tuple[str, str]] = [
 # Covers English and German variants. Add more as needed.
 # ============================================================
 ALLOWLIST_PATTERNS: list[tuple[str, str]] = [
-    # Core English titles
-    (r"\bproduct\s+manager\b",             "Product Manager"),
-    (r"\bproduct\s+owner\b",               "Product Owner"),
+    # Specific patterns must come before generic ones so the reason string is accurate.
 
-    # Seniority-prefixed variants (PM)
-    (r"\bsenior\s+product\s+manager\b",    "Senior Product Manager"),
-    (r"\blead\s+product\s+manager\b",      "Lead Product Manager"),
+    # Leadership titles
+    (r"\bchief\s+product\s+officer\b",     "Chief Product Officer"),
+    (r"\bvice\s+president\s+(?:of\s+)?product\b", "Vice President of Product"),
+    (r"\bvp\s+(?:of\s+)?product\b",        "VP of Product"),
+    (r"\bdirector\s+of\s+product\b",       "Director of Product"),
+    (r"\bhead\s+of\s+product\b",           "Head of Product"),
+    (r"\bcpo\b",                           "CPO (standalone)"),
+
+    # Seniority-prefixed PM variants (specific before generic "product manager")
     (r"\bprincipal\s+product\s+manager\b", "Principal Product Manager"),
     (r"\bstaff\s+product\s+manager\b",     "Staff Product Manager"),
     (r"\bgroup\s+product\s+manager\b",     "Group Product Manager"),
+    (r"\blead\s+product\s+manager\b",      "Lead Product Manager"),
+    (r"\bsenior\s+product\s+manager\b",    "Senior Product Manager"),
 
-    # Leadership titles
-    (r"\bhead\s+of\s+product\b",           "Head of Product"),
-    (r"\bdirector\s+of\s+product\b",       "Director of Product"),
-    (r"\bvp\s+(?:of\s+)?product\b",        "VP of Product"),
-    (r"\bvice\s+president\s+(?:of\s+)?product\b", "Vice President of Product"),
-    (r"\bchief\s+product\s+officer\b",     "Chief Product Officer"),
-    (r"\bcpo\b",                           "CPO"),
-
-    # Domain-specific PM titles
+    # Domain-specific PM titles (specific before generic "product manager")
     (r"\bdigital\s+product\s+manager\b",   "Digital Product Manager"),
     (r"\btechnical\s+product\s+manager\b", "Technical Product Manager"),
     (r"\bplatform\s+product\s+manager\b",  "Platform Product Manager"),
+
+    # German / inclusive language variants
+    (r"\bproduktmanager(?:in)?\b",         "Produktmanager(in)"),
+    (r"\bprodukt\s*manager\b",             "Produktmanager (spaced)"),
+    (r"\bproduktverantwortlich\w*\b",      "Produktverantwortliche(r)"),
+    (r"\bproduct\s+manager\s*[:/]?in\b",   "Product Manager:in"),
+    (r"\bproduct\s+owner\s*[:/]?in\b",     "Product Owner:in"),
+
+    # Core English titles (generic -- kept last so specific patterns fire first)
+    (r"\bproduct\s+manager\b",             "Product Manager"),
+    (r"\bproduct\s+owner\b",               "Product Owner"),
 
     # Related strategic titles
     (r"\bproduct\s+lead\b",                "Product Lead"),
     (r"\bplatform\s+owner\b",              "Platform Owner"),
     (r"\bproduct\s+strategist\b",          "Product Strategist"),
-
-    # German / inclusive language variants
-    (r"\bproduktmanager(?:in)?\b",         "Produktmanager(in)"),
-    (r"\bprodukt\s*manager\b",             "Produktmanager (spaced)"),
-    (r"\bproduct\s+manager\s*[:/]?in\b",   "Product Manager:in"),
-    (r"\bproduct\s+owner\s*[:/]?in\b",     "Product Owner:in"),
-    (r"\bproduktverantwortlich\w*\b",      "Produktverantwortliche(r)"),
 
     # "Product" as the last word in a title (e.g. "Manager Product")
     (r"\bmanager\s+product\b",             "Manager Product (reversed)"),
