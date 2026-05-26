@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+.env
+*.log
+
+# Runtime state and cache (tracked via .gitkeep only)
+cache/careers_map.json
+state/seen_jobs.json
+logs/run_*.log
+logs/cron.log
+
+# Spreadsheet (user places this; do not commit)
+companies.xlsx
