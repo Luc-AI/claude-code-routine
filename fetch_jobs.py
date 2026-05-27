@@ -26,7 +26,6 @@ HEADERS = {
     ),
 }
 TIMEOUT = 20
-_today = date.today().isoformat
 
 
 # -----------------------------------------------------------------------
@@ -294,6 +293,131 @@ def _fetch_recruitee(token: str) -> list[dict]:
         return []
 
 
+def _fetch_join(token: str) -> list[dict]:
+    """
+    Join.com public job board.  The token is the subdomain slug extracted from
+    <company>.join.com.  Join exposes a public JSON API at /api/offers.
+    Falls back to HTML scraping if the API returns nothing.
+    """
+    base = f"https://{token}.join.com" if not token.startswith("http") else token
+    try:
+        resp = requests.get(f"{base}/api/offers", headers=HEADERS, timeout=TIMEOUT)
+        if resp.status_code == 200:
+            data = resp.json()
+            items = data if isinstance(data, list) else data.get("offers", data.get("jobs", []))
+            jobs = []
+            for j in items:
+                jobs.append({
+                    "title": j.get("title", ""),
+                    "location": j.get("location", {}).get("city", "") if isinstance(j.get("location"), dict) else str(j.get("location", "")),
+                    "url": j.get("url", f"{base}/jobs/{j.get('id', '')}"),
+                    "ats_id": str(j.get("id", "")),
+                })
+            if jobs:
+                return jobs
+    except Exception:
+        pass
+    # Fallback to HTML scraping
+    return _fetch_generic_html(base)
+
+
+def _fetch_workable(token: str) -> list[dict]:
+    """
+    Workable public job board API.
+    URL pattern: apply.workable.com/<token>
+    API: https://apply.workable.com/api/v3/accounts/<token>/jobs
+    """
+    try:
+        resp = requests.get(
+            f"https://apply.workable.com/api/v3/accounts/{token}/jobs",
+            headers=HEADERS,
+            timeout=TIMEOUT,
+        )
+        if resp.status_code == 200:
+            data = resp.json()
+            jobs = []
+            for j in data.get("results", []):
+                location_parts = filter(None, [j.get("city"), j.get("country")])
+                jobs.append({
+                    "title": j.get("title", ""),
+                    "location": ", ".join(location_parts),
+                    "url": f"https://apply.workable.com/{token}/j/{j.get('shortcode', '')}",
+                    "ats_id": j.get("shortcode", str(j.get("id", ""))),
+                })
+            return jobs
+    except Exception as e:
+        log.debug(f"Workable API failed for {token}: {e}")
+    return []
+
+
+def _fetch_bamboohr(token: str) -> list[dict]:
+    """
+    BambooHR public job board.
+    URL: <company>.bamboohr.com/jobs
+    API: https://<company>.bamboohr.com/jobs/embed2.php
+    """
+    try:
+        resp = requests.get(
+            f"https://{token}.bamboohr.com/jobs/embed2.php",
+            headers=HEADERS,
+            timeout=TIMEOUT,
+        )
+        if resp.status_code == 200:
+            soup = BeautifulSoup(resp.text, "lxml")
+            jobs = []
+            for li in soup.find_all("li", class_=re.compile(r"BambooHR-ATS-Jobs-Item|job", re.I)):
+                link = li.find("a", href=True)
+                if not link:
+                    continue
+                title = link.get_text(strip=True)
+                location_el = li.find(class_=re.compile(r"location|city", re.I))
+                location = location_el.get_text(strip=True) if location_el else ""
+                href = link["href"]
+                if not href.startswith("http"):
+                    href = f"https://{token}.bamboohr.com{href}"
+                jobs.append({"title": title, "location": location, "url": href, "ats_id": None})
+            return jobs
+    except Exception as e:
+        log.debug(f"BambooHR embed failed for {token}: {e}")
+    return []
+
+
+def _fetch_successfactors(token: str) -> list[dict]:
+    """
+    SAP SuccessFactors public job board.
+    The token is the tenant/company code extracted from the URL.
+    SuccessFactors does not have a clean public JSON API; we use the
+    careers.sap.com search endpoint or fall back to HTML scraping.
+    """
+    # Try the SAP careers public API search
+    try:
+        resp = requests.get(
+            f"https://jobs.sap.com/search/?company={token}&format=json",
+            headers=HEADERS,
+            timeout=TIMEOUT,
+        )
+        if resp.status_code == 200 and resp.content:
+            data = resp.json()
+            jobs = []
+            for j in data.get("results", []):
+                jobs.append({
+                    "title": j.get("title", j.get("name", "")),
+                    "location": j.get("location", ""),
+                    "url": j.get("url", j.get("apply_url", "")),
+                    "ats_id": str(j.get("id", "")),
+                })
+            if jobs:
+                return jobs
+    except Exception:
+        pass
+    # SuccessFactors pages are almost always JS-rendered; log this prominently
+    log.warning(
+        f"SuccessFactors ({token}): no public JSON API available; "
+        "page is likely JS-rendered -- consider manual monitoring"
+    )
+    return []
+
+
 def _fetch_generic_html(url: str) -> list[dict]:
     """
     Last-resort HTML scraper for plain career pages.
@@ -344,14 +468,18 @@ def _fetch_generic_html(url: str) -> list[dict]:
 # -----------------------------------------------------------------------
 
 _ATS_FETCHERS = {
-    "greenhouse": lambda t: _fetch_greenhouse(t),
-    "lever": lambda t: _fetch_lever(t),
-    "personio": lambda t: _fetch_personio(t),
-    "smartrecruiters": lambda t: _fetch_smartrecruiters(t),
-    "workday": lambda t: _fetch_workday(t),
-    "ashby": lambda t: _fetch_ashby(t),
-    "teamtailor": lambda t: _fetch_teamtailor(t),
-    "recruitee": lambda t: _fetch_recruitee(t),
+    "greenhouse": _fetch_greenhouse,
+    "lever": _fetch_lever,
+    "personio": _fetch_personio,
+    "smartrecruiters": _fetch_smartrecruiters,
+    "workday": _fetch_workday,
+    "ashby": _fetch_ashby,
+    "teamtailor": _fetch_teamtailor,
+    "recruitee": _fetch_recruitee,
+    "join": _fetch_join,
+    "workable": _fetch_workable,
+    "bamboohr": _fetch_bamboohr,
+    "successfactors": _fetch_successfactors,
 }
 
 

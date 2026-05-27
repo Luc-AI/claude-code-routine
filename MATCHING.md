@@ -118,3 +118,28 @@ A title that passes the denylist and matches any of these is INCLUDED.
 - To **include internships**: remove the intern/praktikum/werkstudent denylist entries.
 - Test changes: `python match.py` prints a match/exclude table for built-in test titles.
   Pass custom titles as arguments: `python match.py "Head of Product DACH" "Product Intern"`.
+
+---
+
+## ATS coverage notes
+
+The watcher handles these ATS platforms with structured JSON APIs (best coverage):
+
+| ATS | Expected Swiss fintech users |
+|-----|------------------------------|
+| Greenhouse | VC-backed tech fintechs, scale-ups |
+| Lever | Growth-stage tech companies |
+| Personio | DACH SMB and mid-market (most common for 50-500 headcount) |
+| SmartRecruiters | Mid-to-large companies |
+| Workday | Established fintechs, PE-backed, large |
+| Ashby | Newer tech-first startups |
+| Teamtailor | Scandinavian-influenced companies |
+| Recruitee | DACH companies |
+| Join.com | German-speaking market |
+| Workable | Some smaller fintechs |
+| BambooHR | Smaller companies |
+
+SAP SuccessFactors (used by Avaloq, PostFinance, Raiffeisen and similar) does not
+expose a public JSON API.  These companies are detected and flagged in the run log
+as needing manual monitoring.  They appear in the digest footer under
+"Nicht pruefbar diesen Run".

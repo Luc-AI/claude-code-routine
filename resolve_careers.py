@@ -53,6 +53,14 @@ ATS_URL_PATTERNS = [
     (r"app\.recruitee\.com/o/([^/?#\s]+)", "recruitee", 1),
     (r"([\w-]+)\.recruitee\.com", "recruitee", 1),
     (r"([\w-]+)\.join\.com", "join", 1),
+    # SAP SuccessFactors (large Swiss corporates: Avaloq, PostFinance, etc.)
+    (r"([\w-]+)\.jobs2web\.com", "successfactors", 1),
+    (r"([\w-]+)\.successfactors\.(?:com|eu)", "successfactors", 1),
+    (r"careers\.sap\.com/search/\?company=([\w-]+)", "successfactors", 1),
+    # Workable (some Swiss startups)
+    (r"apply\.workable\.com/([^/?#\s]+)", "workable", 1),
+    # Bamboo HR (smaller fintechs)
+    (r"([\w-]+)\.bamboohr\.com/jobs", "bamboohr", 1),
 ]
 
 CAREER_PAGE_PATHS = [
@@ -152,9 +160,15 @@ def _sniff_ats_from_page(url: str) -> tuple[str | None, object, bool]:
 
     soup = BeautifulSoup(resp.text, "lxml")
 
-    # Scan links
-    for tag in soup.find_all(["a", "iframe", "link"], href=True, src=True):
+    # Scan links and iframes for ATS URLs.
+    # NOTE: do NOT pass href=True AND src=True together -- BeautifulSoup requires
+    # ALL keyword filters to match simultaneously, which means only elements that
+    # have BOTH attributes (essentially none) would be returned.  Iterate over
+    # all candidate tags and pull whichever attribute is present.
+    for tag in soup.find_all(["a", "iframe", "link"]):
         href = tag.get("href") or tag.get("src") or ""
+        if not href:
+            continue
         ats, token = detect_ats_from_url(href)
         if ats:
             return ats, token, False
@@ -186,26 +200,39 @@ def _sniff_ats_from_page(url: str) -> tuple[str | None, object, bool]:
 # -----------------------------------------------------------------------
 
 def _slug(company: str) -> str:
+    """Alphanumeric-only slug (no hyphens)."""
     return re.sub(r"[^a-z0-9]", "", company.lower())
 
 
+def _hyphen_slug(company: str) -> str:
+    """Hyphenated slug: 'Credit Suisse' -> 'credit-suisse'."""
+    return re.sub(r"[^a-z0-9-]", "", re.sub(r"\s+", "-", company.lower())).strip("-")
+
+
 def _candidate_domains(company: str) -> list[str]:
+    """
+    Return ordered list of candidate base URLs to probe for career pages.
+    Tries both compact ('creditsuisse') and hyphenated ('credit-suisse') slugs
+    because Swiss companies commonly use either convention.
+    """
     slug = _slug(company)
-    # Words that are commonly part of Swiss fintech brand names but not domains
-    tld_variants = [
-        f"https://www.{slug}.com",
-        f"https://{slug}.com",
-        f"https://www.{slug}.ch",
-        f"https://{slug}.ch",
-        f"https://www.{slug}.io",
-        f"https://{slug}.io",
-    ]
-    # Handle multi-word names: "Neon Bank" -> try "neonbank", "neon"
+    hslug = _hyphen_slug(company)
+    slugs = list(dict.fromkeys([slug, hslug]))  # deduplicate while preserving order
+
+    candidates: list[str] = []
+    for s in slugs:
+        for prefix in ["https://www.", "https://"]:
+            for tld in [".com", ".ch", ".io"]:
+                candidates.append(f"{prefix}{s}{tld}")
+
+    # Multi-word names: "Neon Bank" -> also try first word alone
     if " " in company:
         first_word = _slug(company.split()[0])
-        for tld in [".com", ".ch", ".io"]:
-            tld_variants.append(f"https://{first_word}{tld}")
-    return tld_variants
+        if first_word not in slugs:
+            for tld in [".com", ".ch", ".io"]:
+                candidates.append(f"https://{first_word}{tld}")
+
+    return candidates
 
 
 def _probe_domain_for_careers(company: str) -> str | None:
@@ -338,21 +365,30 @@ def _resolve_one(company_info: dict) -> dict:
 # Public interface
 # -----------------------------------------------------------------------
 
-def resolve_all(companies: list[dict], log_ref: logging.Logger | None = None) -> list[dict]:
+def resolve_all(
+    companies: list[dict],
+    log_ref: logging.Logger | None = None,
+    force_resolve: list[str] | None = None,
+) -> list[dict]:
     """
     Resolve career sources for all companies, serving from cache where fresh.
     Always saves an updated cache before returning.
+
+    force_resolve: list of company names to re-resolve regardless of cache age.
     """
     _log = log_ref or log
     cache = _load_cache()
+    forced = {c.lower() for c in (force_resolve or [])}
     results = []
 
     for company_info in companies:
         name = company_info["company"]
         cached = cache.get(name)
+        is_forced = name.lower() in forced
 
         if (
-            cached
+            not is_forced
+            and cached
             and not _is_stale(cached)
             and cached.get("status") not in ("unresolved", "error")
         ):
@@ -360,7 +396,10 @@ def resolve_all(companies: list[dict], log_ref: logging.Logger | None = None) ->
             results.append(cached)
             continue
 
-        _log.info(f"Resolving careers for: {name}")
+        if is_forced:
+            _log.info(f"Force-resolving (cache bypassed): {name}")
+        else:
+            _log.info(f"Resolving careers for: {name}")
         try:
             entry = _resolve_one(company_info)
         except Exception as e:

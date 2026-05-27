@@ -66,6 +66,17 @@ def main() -> None:
         metavar="PATH",
         help="Path to the seen-jobs state file (default: state/seen_jobs.json)",
     )
+    parser.add_argument(
+        "--force-resolve",
+        metavar="COMPANY",
+        action="append",
+        default=[],
+        dest="force_resolve",
+        help=(
+            "Force re-resolution of a specific company (bypasses 30-day cache). "
+            "Can be repeated: --force-resolve Neon --force-resolve SEBA"
+        ),
+    )
     args = parser.parse_args()
 
     log_path, log = _setup_logging()
@@ -88,7 +99,9 @@ def main() -> None:
     from resolve_careers import resolve_all
 
     log.info("Resolving career pages (using cache where available)...")
-    resolved_all = resolve_all(companies, log_ref=log)
+    if args.force_resolve:
+        log.info(f"Force-resolving (ignoring cache) for: {args.force_resolve}")
+    resolved_all = resolve_all(companies, log_ref=log, force_resolve=args.force_resolve)
 
     resolved_ok = [r for r in resolved_all if r.get("status") == "resolved"]
     unresolved = [r for r in resolved_all if r.get("status") != "resolved"]

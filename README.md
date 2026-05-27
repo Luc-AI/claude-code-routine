@@ -12,8 +12,9 @@ of new postings; no email when nothing is new.
 2. Discovers each company's careers page via domain probing and web search.
    Results are cached for 30 days in `cache/careers_map.json`.
 3. Fetches job listings using ATS-specific JSON APIs (Workday, Greenhouse,
-   Lever, Personio, SmartRecruiters, Ashby, Teamtailor, Recruitee) or
-   falls back to HTML scraping.
+   Lever, Personio, SmartRecruiters, Ashby, Teamtailor, Recruitee, Join.com,
+   Workable, BambooHR) or falls back to HTML scraping.  SAP SuccessFactors
+   is detected and flagged (no public API; reported in digest footer).
 4. Filters listings through an allowlist/denylist matcher (see MATCHING.md).
 5. Diffs against `state/seen_jobs.json` to find genuinely new postings.
 6. Sends a single digest email via the Gmail API if new roles are found.

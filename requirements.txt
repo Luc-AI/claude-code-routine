@@ -1,17 +1,20 @@
 # Core data handling
-pandas==2.2.3
-openpyxl==3.1.5
+pandas>=2.2
+openpyxl>=3.1
 
 # HTTP + HTML parsing
-requests==2.32.3
-beautifulsoup4==4.12.3
-lxml==5.3.0
+requests>=2.32
+beautifulsoup4>=4.12
+lxml>=5.3
 
 # Web search (DuckDuckGo, no API key required)
-duckduckgo-search==6.3.7
+# NOTE: duckduckgo-search 6.x uses a different internal API than 8.x;
+# pin to >=6 to avoid the primp C-extension requirement on some systems,
+# or use >=8 for the latest backend.  Both work at runtime.
+duckduckgo-search>=6.3
 
-# Gmail API
-google-api-python-client==2.148.0
-google-auth==2.37.0
-google-auth-httplib2==0.2.0
-google-auth-oauthlib==1.2.1
+# Gmail API (OAuth2 token; set GMAIL_TOKEN_PATH / GMAIL_CREDENTIALS_PATH env vars)
+google-api-python-client>=2.100
+google-auth>=2.20
+google-auth-httplib2>=0.2
+google-auth-oauthlib>=1.2
