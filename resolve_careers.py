@@ -152,10 +152,17 @@ def _sniff_ats_from_page(url: str) -> tuple[str | None, object, bool]:
 
     soup = BeautifulSoup(resp.text, "lxml")
 
-    # Scan links
-    for tag in soup.find_all(["a", "iframe", "link"], href=True, src=True):
-        href = tag.get("href") or tag.get("src") or ""
+    # Scan anchor and link tags (href attribute)
+    for tag in soup.find_all(["a", "link"], href=True):
+        href = tag.get("href") or ""
         ats, token = detect_ats_from_url(href)
+        if ats:
+            return ats, token, False
+
+    # Scan iframes and scripts (src attribute)
+    for tag in soup.find_all(["iframe", "script"], src=True):
+        src = tag.get("src") or ""
+        ats, token = detect_ats_from_url(src)
         if ats:
             return ats, token, False
 
@@ -209,14 +216,20 @@ def _candidate_domains(company: str) -> list[str]:
 
 
 def _probe_domain_for_careers(company: str) -> str | None:
-    """Try probing well-known career URL patterns on guessed domains."""
+    """Try probing well-known career URL patterns on guessed domains.
+
+    Uses GET with stream=True (reads only headers) rather than HEAD because
+    many servers respond 405 or redirect incorrectly to HEAD requests.
+    """
     for domain in _candidate_domains(company):
         for path in CAREER_PAGE_PATHS:
             url = domain + path
             try:
-                resp = requests.head(
-                    url, headers=HEADERS, timeout=8, allow_redirects=True
+                resp = requests.get(
+                    url, headers=HEADERS, timeout=8, allow_redirects=True,
+                    stream=True,
                 )
+                resp.close()
                 if resp.status_code == 200:
                     return resp.url
             except requests.RequestException:

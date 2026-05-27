@@ -6,6 +6,9 @@ venv/
 .env
 *.log
 
+# Temporary email payload written by gmail_send.py MCP bridge
+.gmail_send_request*.json
+
 # Runtime state and cache (tracked via .gitkeep only)
 cache/careers_map.json
 state/seen_jobs.json

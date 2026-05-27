@@ -26,7 +26,6 @@ HEADERS = {
     ),
 }
 TIMEOUT = 20
-_today = date.today().isoformat
 
 
 # -----------------------------------------------------------------------
@@ -199,30 +198,43 @@ def _fetch_workday(token: dict) -> list[dict]:
 
     # The Workday CXS API endpoint
     api_url = f"https://{tenant}.{dc}.myworkdayjobs.com/wday/cxs/{tenant}/{site}/jobs"
-
-    payload = {"limit": 100, "offset": 0, "searchText": ""}
-    resp = requests.post(
-        api_url,
-        json=payload,
-        headers={**HEADERS, "Content-Type": "application/json"},
-        timeout=TIMEOUT,
-    )
-    resp.raise_for_status()
-
     base_url = f"https://{tenant}.{dc}.myworkdayjobs.com"
-    jobs = []
-    for j in resp.json().get("jobPostings", []):
-        path = j.get("externalPath", "")
-        bullet = j.get("bulletFields", [])
-        ats_id = bullet[0] if bullet else path.split("/")[-1]
-        jobs.append(
-            {
-                "title": j.get("title", ""),
-                "location": j.get("locationsText", ""),
-                "url": base_url + path if path else base_url,
-                "ats_id": ats_id,
-            }
+
+    jobs: list[dict] = []
+    page_size = 100
+    offset = 0
+
+    while True:
+        payload = {"limit": page_size, "offset": offset, "searchText": ""}
+        resp = requests.post(
+            api_url,
+            json=payload,
+            headers={**HEADERS, "Content-Type": "application/json"},
+            timeout=TIMEOUT,
         )
+        resp.raise_for_status()
+        data = resp.json()
+
+        postings = data.get("jobPostings", [])
+        for j in postings:
+            path = j.get("externalPath", "")
+            bullet = j.get("bulletFields", [])
+            ats_id = bullet[0] if bullet else path.split("/")[-1]
+            jobs.append(
+                {
+                    "title": j.get("title", ""),
+                    "location": j.get("locationsText", ""),
+                    "url": base_url + path if path else base_url,
+                    "ats_id": ats_id,
+                }
+            )
+
+        # Workday returns total in different fields depending on tenant version
+        total = data.get("total", data.get("totalJobPostings", len(postings)))
+        offset += len(postings)
+        if offset >= total or not postings:
+            break
+
     return jobs
 
 
