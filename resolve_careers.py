@@ -152,9 +152,13 @@ def _sniff_ats_from_page(url: str) -> tuple[str | None, object, bool]:
 
     soup = BeautifulSoup(resp.text, "lxml")
 
-    # Scan links
-    for tag in soup.find_all(["a", "iframe", "link"], href=True, src=True):
+    # Scan links -- check href and src separately (passing both as kwargs to
+    # find_all would require the element to have *both* attributes, which is
+    # almost never the case for <a> or <iframe> tags).
+    for tag in soup.find_all(["a", "iframe", "link"]):
         href = tag.get("href") or tag.get("src") or ""
+        if not href:
+            continue
         ats, token = detect_ats_from_url(href)
         if ats:
             return ats, token, False
@@ -209,7 +213,10 @@ def _candidate_domains(company: str) -> list[str]:
 
 
 def _probe_domain_for_careers(company: str) -> str | None:
-    """Try probing well-known career URL patterns on guessed domains."""
+    """
+    Try probing well-known career URL patterns on guessed domains.
+    Uses HEAD first (cheap), falls back to GET if the server refuses HEAD.
+    """
     for domain in _candidate_domains(company):
         for path in CAREER_PAGE_PATHS:
             url = domain + path
@@ -217,8 +224,19 @@ def _probe_domain_for_careers(company: str) -> str | None:
                 resp = requests.head(
                     url, headers=HEADERS, timeout=8, allow_redirects=True
                 )
+                # Many servers return 405 Method Not Allowed for HEAD;
+                # a 404 from HEAD is reliable though, so only retry on 405.
                 if resp.status_code == 200:
                     return resp.url
+                if resp.status_code == 405:
+                    # Retry with GET (just grab headers, no body needed)
+                    resp2 = requests.get(
+                        url, headers=HEADERS, timeout=10, allow_redirects=True,
+                        stream=True,
+                    )
+                    resp2.close()
+                    if resp2.status_code == 200:
+                        return resp2.url
             except requests.RequestException:
                 continue
     return None

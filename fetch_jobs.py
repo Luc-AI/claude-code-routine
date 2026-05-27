@@ -11,8 +11,8 @@ import hashlib
 import logging
 import re
 import time
-from datetime import datetime, date
-from urllib.parse import urljoin, urlparse
+from datetime import date
+from urllib.parse import urljoin
 
 import requests
 from bs4 import BeautifulSoup
@@ -26,7 +26,6 @@ HEADERS = {
     ),
 }
 TIMEOUT = 20
-_today = date.today().isoformat
 
 
 # -----------------------------------------------------------------------
@@ -199,30 +198,43 @@ def _fetch_workday(token: dict) -> list[dict]:
 
     # The Workday CXS API endpoint
     api_url = f"https://{tenant}.{dc}.myworkdayjobs.com/wday/cxs/{tenant}/{site}/jobs"
-
-    payload = {"limit": 100, "offset": 0, "searchText": ""}
-    resp = requests.post(
-        api_url,
-        json=payload,
-        headers={**HEADERS, "Content-Type": "application/json"},
-        timeout=TIMEOUT,
-    )
-    resp.raise_for_status()
-
     base_url = f"https://{tenant}.{dc}.myworkdayjobs.com"
+
     jobs = []
-    for j in resp.json().get("jobPostings", []):
-        path = j.get("externalPath", "")
-        bullet = j.get("bulletFields", [])
-        ats_id = bullet[0] if bullet else path.split("/")[-1]
-        jobs.append(
-            {
-                "title": j.get("title", ""),
-                "location": j.get("locationsText", ""),
-                "url": base_url + path if path else base_url,
-                "ats_id": ats_id,
-            }
+    offset = 0
+    limit = 100
+
+    while True:
+        payload = {"limit": limit, "offset": offset, "searchText": ""}
+        resp = requests.post(
+            api_url,
+            json=payload,
+            headers={**HEADERS, "Content-Type": "application/json"},
+            timeout=TIMEOUT,
         )
+        resp.raise_for_status()
+        data = resp.json()
+
+        batch = data.get("jobPostings", [])
+        for j in batch:
+            path = j.get("externalPath", "")
+            bullet = j.get("bulletFields", [])
+            ats_id = bullet[0] if bullet else path.split("/")[-1]
+            jobs.append(
+                {
+                    "title": j.get("title", ""),
+                    "location": j.get("locationsText", ""),
+                    "url": base_url + path if path else base_url,
+                    "ats_id": ats_id,
+                }
+            )
+
+        total = data.get("total", len(batch))
+        offset += len(batch)
+        if offset >= total or not batch:
+            break
+        time.sleep(0.5)  # polite delay between pages
+
     return jobs
 
 
@@ -294,6 +306,37 @@ def _fetch_recruitee(token: str) -> list[dict]:
         return []
 
 
+def _fetch_join(token: str) -> list[dict]:
+    """
+    Join.com public REST API.  The token is the company slug from the subdomain.
+    Endpoint: GET https://join.com/api/v2/job-postings?company_slug=<token>
+    Falls back to generic HTML scraping if the API returns non-JSON or an error.
+    """
+    try:
+        data = _get(
+            f"https://join.com/api/v2/job-postings",
+            params={"company_slug": token, "limit": 200},
+        ).json()
+        items = data if isinstance(data, list) else data.get("data", data.get("jobs", []))
+        if not isinstance(items, list):
+            raise ValueError("unexpected shape")
+        jobs = []
+        for j in items:
+            jobs.append(
+                {
+                    "title": j.get("title", ""),
+                    "location": (j.get("location") or {}).get("city", ""),
+                    "url": j.get("url", f"https://join.com/companies/{token}"),
+                    "ats_id": str(j.get("id", "")),
+                }
+            )
+        return jobs
+    except Exception:
+        # Fallback: scrape the public job board page
+        careers_url = f"https://{token}.join.com/jobs"
+        return _fetch_generic_html(careers_url)
+
+
 def _fetch_generic_html(url: str) -> list[dict]:
     """
     Last-resort HTML scraper for plain career pages.
@@ -352,6 +395,7 @@ _ATS_FETCHERS = {
     "ashby": lambda t: _fetch_ashby(t),
     "teamtailor": lambda t: _fetch_teamtailor(t),
     "recruitee": lambda t: _fetch_recruitee(t),
+    "join": lambda t: _fetch_join(t),
 }
 
 
@@ -359,6 +403,9 @@ def fetch_jobs_for_company(resolved: dict) -> list[dict]:
     """
     Fetch all jobs for one resolved company entry.
     Raises RuntimeError on failure (caller is expected to catch per-company).
+
+    Unknown ATS types fall back to generic HTML scraping using the resolved
+    careers_url so that newly-detected platforms are never silently dropped.
     """
     company = resolved["company"]
     ats = resolved.get("ats")
@@ -374,8 +421,15 @@ def fetch_jobs_for_company(resolved: dict) -> list[dict]:
             raw = fetcher(token)
         elif ats == "generic_html" and url:
             raw = _fetch_generic_html(url)
+        elif url:
+            # Unrecognised ATS type: try HTML scraping rather than silently skipping
+            log.warning(
+                f"{company}: ATS type '{ats}' has no dedicated fetcher; "
+                "falling back to generic HTML scraping"
+            )
+            raw = _fetch_generic_html(url)
         else:
-            log.warning(f"{company}: unhandled ATS type '{ats}'")
+            log.warning(f"{company}: unhandled ATS type '{ats}' and no fallback URL")
             return []
     except Exception as e:
         raise RuntimeError(f"{company} ({ats}): {e}") from e

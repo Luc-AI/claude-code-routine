@@ -12,11 +12,11 @@ of new postings; no email when nothing is new.
 2. Discovers each company's careers page via domain probing and web search.
    Results are cached for 30 days in `cache/careers_map.json`.
 3. Fetches job listings using ATS-specific JSON APIs (Workday, Greenhouse,
-   Lever, Personio, SmartRecruiters, Ashby, Teamtailor, Recruitee) or
+   Lever, Personio, SmartRecruiters, Ashby, Teamtailor, Recruitee, Join) or
    falls back to HTML scraping.
 4. Filters listings through an allowlist/denylist matcher (see MATCHING.md).
 5. Diffs against `state/seen_jobs.json` to find genuinely new postings.
-6. Sends a single digest email via the Gmail API if new roles are found.
+6. Sends a single digest email if new roles are found (see Gmail setup below).
 
 ---
 
@@ -38,9 +38,11 @@ Copy `companies.xlsx` into the repo root. The routine reads the sheet
 named **"All Companies"** and auto-detects the header row by looking for a
 cell containing the text "Company".
 
-### 3. Authenticate Gmail (one-time setup)
+### 3. Gmail setup (choose one path)
 
-The routine sends email via the Gmail API using OAuth2.
+#### Path A -- Google Gmail API (recommended for cron / unattended use)
+
+This path sends email directly. Requires a one-time OAuth2 setup.
 
 **a) Create Google Cloud credentials:**
 
@@ -48,8 +50,8 @@ The routine sends email via the Gmail API using OAuth2.
 2. Enable the **Gmail API** for the project.
 3. Go to "Credentials" -> "Create credentials" -> "OAuth 2.0 Client IDs".
 4. Choose application type: **Desktop app**.
-5. Download the JSON file and save it to `~/.config/gm_credentials.json`.
-   (Or set the `GMAIL_CREDENTIALS_PATH` environment variable to a different path.)
+5. Download the JSON and save it to `~/.config/gm_credentials.json`.
+   (Or set `GMAIL_CREDENTIALS_PATH` to a different path.)
 
 **b) Run the auth flow once:**
 
@@ -57,8 +59,26 @@ The routine sends email via the Gmail API using OAuth2.
 python setup_gmail_auth.py
 ```
 
-A browser window opens for Google sign-in. After approval, a token is saved
+A browser window opens for Google sign-in. After approval a token is saved
 to `~/.config/gm_token.json`. The cron job refreshes this token automatically.
+
+#### Path B -- Gmail connector (Claude Code sessions)
+
+When no Google API token is present, `gmail_send.py` writes the outgoing
+email to `state/pending_email.json`. To dispatch it from a Claude Code
+session, run the watcher and then ask Claude:
+
+> "There is a staged email in state/pending_email.json -- please send it
+> via the Gmail connector."
+
+Claude will read the file and call the Gmail MCP tool to create a draft
+(or send directly when a send tool becomes available).
+
+You can also force this path at any time:
+
+```bash
+GMAIL_SEND_MODE=pending_file python run.py
+```
 
 ### 4. First seeding run
 
@@ -96,12 +116,14 @@ This runs the watcher every day at 07:00 Swiss time.
 **Idempotency:** Running the script twice in one day is safe. The second run
 finds all jobs already in state and sends no email.
 
-**Environment variables (optional overrides):**
+**Environment variables:**
 
 | Variable | Default | Purpose |
 |---|---|---|
 | `GMAIL_TOKEN_PATH` | `~/.config/gm_token.json` | OAuth token location |
 | `GMAIL_CREDENTIALS_PATH` | `~/.config/gm_credentials.json` | OAuth client secrets |
+| `GMAIL_SEND_MODE` | auto | `google_api` or `pending_file` |
+| `PENDING_EMAIL_PATH` | `state/pending_email.json` | Staged email path |
 
 ---
 
@@ -115,8 +137,8 @@ claude-code-routine/
   fetch_jobs.py           <- fetches listings from each ATS
   match.py                <- PM/PO title allowlist/denylist matcher
   notify.py               <- state diff and email composition
-  gmail_send.py           <- Gmail API send helper
-  setup_gmail_auth.py     <- one-time OAuth setup
+  gmail_send.py           <- Gmail send helper (API or staged file)
+  setup_gmail_auth.py     <- one-time OAuth setup (Path A only)
   run.py                  <- main orchestrator (--dry-run flag here)
   requirements.txt        <- pinned dependencies
   MATCHING.md             <- human-readable matching rules
@@ -124,6 +146,7 @@ claude-code-routine/
     careers_map.json      <- resolved career URLs (30-day cache)
   state/
     seen_jobs.json        <- previously notified job IDs
+    pending_email.json    <- staged outgoing email (Path B, not in git)
   logs/
     run_<timestamp>.log   <- one log file per run
 ```

@@ -141,6 +141,8 @@ def _compose_digest(
         lines.append("Nicht pruefbar diesen Run:")
         for name in sorted(unresolved_companies):
             lines.append(f"  - {name}")
+    else:
+        lines.append("Alle Firmen erfolgreich geprueft.")
 
     return subject, "\n".join(lines)
 
