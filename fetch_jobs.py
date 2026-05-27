@@ -26,7 +26,6 @@ HEADERS = {
     ),
 }
 TIMEOUT = 20
-_today = date.today().isoformat
 
 
 # -----------------------------------------------------------------------
@@ -172,23 +171,33 @@ def _fetch_personio(token: str) -> list[dict]:
 
 
 def _fetch_smartrecruiters(token: str) -> list[dict]:
-    data = _get(
-        f"https://api.smartrecruiters.com/v1/companies/{token}/postings?limit=100"
-    ).json()
-    jobs = []
-    for j in data.get("content", []):
-        loc = j.get("location") or {}
-        city = loc.get("city", "")
-        country = loc.get("country", "")
-        location = ", ".join(filter(None, [city, country]))
-        jobs.append(
-            {
-                "title": j.get("name", ""),
-                "location": location,
-                "url": j.get("ref", ""),
-                "ats_id": str(j.get("id", "")),
-            }
-        )
+    # SmartRecruiters uses offset pagination; fetch all pages.
+    jobs: list[dict] = []
+    offset = 0
+    page_size = 100
+    while True:
+        data = _get(
+            f"https://api.smartrecruiters.com/v1/companies/{token}/postings"
+            f"?limit={page_size}&offset={offset}"
+        ).json()
+        content = data.get("content", [])
+        for j in content:
+            loc = j.get("location") or {}
+            city = loc.get("city", "")
+            country = loc.get("country", "")
+            location = ", ".join(filter(None, [city, country]))
+            jobs.append(
+                {
+                    "title": j.get("name", ""),
+                    "location": location,
+                    "url": j.get("ref", ""),
+                    "ats_id": str(j.get("id", "")),
+                }
+            )
+        if len(content) < page_size:
+            break
+        offset += page_size
+        time.sleep(0.5)
     return jobs
 
 
@@ -199,30 +208,43 @@ def _fetch_workday(token: dict) -> list[dict]:
 
     # The Workday CXS API endpoint
     api_url = f"https://{tenant}.{dc}.myworkdayjobs.com/wday/cxs/{tenant}/{site}/jobs"
-
-    payload = {"limit": 100, "offset": 0, "searchText": ""}
-    resp = requests.post(
-        api_url,
-        json=payload,
-        headers={**HEADERS, "Content-Type": "application/json"},
-        timeout=TIMEOUT,
-    )
-    resp.raise_for_status()
-
     base_url = f"https://{tenant}.{dc}.myworkdayjobs.com"
-    jobs = []
-    for j in resp.json().get("jobPostings", []):
-        path = j.get("externalPath", "")
-        bullet = j.get("bulletFields", [])
-        ats_id = bullet[0] if bullet else path.split("/")[-1]
-        jobs.append(
-            {
-                "title": j.get("title", ""),
-                "location": j.get("locationsText", ""),
-                "url": base_url + path if path else base_url,
-                "ats_id": ats_id,
-            }
+
+    jobs: list[dict] = []
+    offset = 0
+    page_size = 100
+
+    while True:
+        payload = {"limit": page_size, "offset": offset, "searchText": ""}
+        resp = requests.post(
+            api_url,
+            json=payload,
+            headers={**HEADERS, "Content-Type": "application/json"},
+            timeout=TIMEOUT,
         )
+        resp.raise_for_status()
+        data = resp.json()
+        postings = data.get("jobPostings", [])
+        if not postings:
+            break
+        for j in postings:
+            path = j.get("externalPath", "")
+            bullet = j.get("bulletFields", [])
+            ats_id = bullet[0] if bullet else path.split("/")[-1]
+            jobs.append(
+                {
+                    "title": j.get("title", ""),
+                    "location": j.get("locationsText", ""),
+                    "url": base_url + path if path else base_url,
+                    "ats_id": ats_id,
+                }
+            )
+        # Stop if we got fewer than a full page (last page)
+        if len(postings) < page_size:
+            break
+        offset += page_size
+        time.sleep(0.5)  # polite paging delay
+
     return jobs
 
 

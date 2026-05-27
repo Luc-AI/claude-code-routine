@@ -13,6 +13,7 @@ import argparse
 import logging
 import os
 import sys
+import time
 from datetime import datetime
 
 # ---------------------------------------------------------------------------
@@ -119,6 +120,7 @@ def main() -> None:
         except Exception as e:
             fetch_errors.append((r["company"], str(e)))
             log.warning(f"  {r['company']:35s} FETCH ERROR: {e}")
+        time.sleep(1.0)  # polite inter-company delay
 
     log.info(f"Total postings fetched: {len(all_jobs)}")
     if fetch_errors:
@@ -154,8 +156,13 @@ def main() -> None:
 
     new_jobs = compute_new_jobs(matched_jobs, state)
 
-    unresolved_names = [r["company"] for r in unresolved]
-    total_checked = len(resolved_ok)
+    # Companies that could not be resolved OR that resolved but threw a fetch error
+    # are both surfaced in the email footer so coverage gaps are visible.
+    unresolved_names = (
+        [r["company"] for r in unresolved]
+        + [company for company, _ in fetch_errors]
+    )
+    total_checked = len(resolved_ok) - len(fetch_errors)
 
     if is_first_run:
         log.info(
