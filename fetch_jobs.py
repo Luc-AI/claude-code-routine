@@ -11,8 +11,8 @@ import hashlib
 import logging
 import re
 import time
-from datetime import datetime, date
-from urllib.parse import urljoin, urlparse
+from datetime import date
+from urllib.parse import urljoin
 
 import requests
 from bs4 import BeautifulSoup
@@ -26,7 +26,7 @@ HEADERS = {
     ),
 }
 TIMEOUT = 20
-_today = date.today().isoformat
+PAGE_SIZE = 100  # max jobs per API page for paginated fetchers
 
 
 # -----------------------------------------------------------------------
@@ -76,6 +76,9 @@ def _get(url: str, **kwargs) -> requests.Response:
 
 
 def _fetch_greenhouse(token: str) -> list[dict]:
+    # Greenhouse returns all jobs in a single response (no pagination needed).
+    # content=true adds the department / office breakdown we don't use but
+    # doesn't hurt; the endpoint is not paginated by the API.
     data = _get(
         f"https://boards-api.greenhouse.io/v1/boards/{token}/jobs?content=true"
     ).json()
@@ -172,23 +175,34 @@ def _fetch_personio(token: str) -> list[dict]:
 
 
 def _fetch_smartrecruiters(token: str) -> list[dict]:
-    data = _get(
-        f"https://api.smartrecruiters.com/v1/companies/{token}/postings?limit=100"
-    ).json()
+    """Paginate through all SmartRecruiters postings using offset."""
     jobs = []
-    for j in data.get("content", []):
-        loc = j.get("location") or {}
-        city = loc.get("city", "")
-        country = loc.get("country", "")
-        location = ", ".join(filter(None, [city, country]))
-        jobs.append(
-            {
-                "title": j.get("name", ""),
-                "location": location,
-                "url": j.get("ref", ""),
-                "ats_id": str(j.get("id", "")),
-            }
-        )
+    offset = 0
+    while True:
+        data = _get(
+            f"https://api.smartrecruiters.com/v1/companies/{token}/postings"
+            f"?limit={PAGE_SIZE}&offset={offset}"
+        ).json()
+        page = data.get("content", [])
+        for j in page:
+            loc = j.get("location") or {}
+            city = loc.get("city", "")
+            country = loc.get("country", "")
+            location = ", ".join(filter(None, [city, country]))
+            jobs.append(
+                {
+                    "title": j.get("name", ""),
+                    "location": location,
+                    "url": j.get("ref", ""),
+                    "ats_id": str(j.get("id", "")),
+                }
+            )
+        # SmartRecruiters totalFound tells us when to stop
+        total = data.get("totalFound", 0)
+        offset += len(page)
+        if not page or offset >= total:
+            break
+        time.sleep(0.5)
     return jobs
 
 
@@ -199,30 +213,38 @@ def _fetch_workday(token: dict) -> list[dict]:
 
     # The Workday CXS API endpoint
     api_url = f"https://{tenant}.{dc}.myworkdayjobs.com/wday/cxs/{tenant}/{site}/jobs"
-
-    payload = {"limit": 100, "offset": 0, "searchText": ""}
-    resp = requests.post(
-        api_url,
-        json=payload,
-        headers={**HEADERS, "Content-Type": "application/json"},
-        timeout=TIMEOUT,
-    )
-    resp.raise_for_status()
-
     base_url = f"https://{tenant}.{dc}.myworkdayjobs.com"
+
     jobs = []
-    for j in resp.json().get("jobPostings", []):
-        path = j.get("externalPath", "")
-        bullet = j.get("bulletFields", [])
-        ats_id = bullet[0] if bullet else path.split("/")[-1]
-        jobs.append(
-            {
-                "title": j.get("title", ""),
-                "location": j.get("locationsText", ""),
-                "url": base_url + path if path else base_url,
-                "ats_id": ats_id,
-            }
+    offset = 0
+    while True:
+        payload = {"limit": PAGE_SIZE, "offset": offset, "searchText": ""}
+        resp = requests.post(
+            api_url,
+            json=payload,
+            headers={**HEADERS, "Content-Type": "application/json"},
+            timeout=TIMEOUT,
         )
+        resp.raise_for_status()
+        data = resp.json()
+        page = data.get("jobPostings", [])
+        for j in page:
+            path = j.get("externalPath", "")
+            bullet = j.get("bulletFields", [])
+            ats_id = bullet[0] if bullet else path.split("/")[-1]
+            jobs.append(
+                {
+                    "title": j.get("title", ""),
+                    "location": j.get("locationsText", ""),
+                    "url": base_url + path if path else base_url,
+                    "ats_id": ats_id,
+                }
+            )
+        total = data.get("total", 0)
+        offset += len(page)
+        if not page or offset >= total:
+            break
+        time.sleep(0.5)
     return jobs
 
 

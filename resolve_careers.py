@@ -152,9 +152,17 @@ def _sniff_ats_from_page(url: str) -> tuple[str | None, object, bool]:
 
     soup = BeautifulSoup(resp.text, "lxml")
 
-    # Scan links
-    for tag in soup.find_all(["a", "iframe", "link"], href=True, src=True):
-        href = tag.get("href") or tag.get("src") or ""
+    # Scan links and iframes for known ATS domains.
+    # Note: href and src are searched separately because an <a> has href and
+    # an <iframe> has src -- requiring both simultaneously would miss almost
+    # every tag.
+    candidate_urls: list[str] = []
+    for tag in soup.find_all(["a", "link"], href=True):
+        candidate_urls.append(tag["href"])
+    for tag in soup.find_all(["iframe", "frame", "script"], src=True):
+        candidate_urls.append(tag["src"])
+
+    for href in candidate_urls:
         ats, token = detect_ats_from_url(href)
         if ats:
             return ats, token, False
