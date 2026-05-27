@@ -1,12 +1,29 @@
 #!/usr/bin/env python3
 """
-Swiss Fintech PM/PO Job Watcher - main orchestrator.
+Swiss Fintech PM/PO Job Watcher -- main orchestrator.
 
-Usage:
-  python run.py               # normal run
-  python run.py --dry-run     # everything except email send and state write
+Modes
+-----
+  python run.py               # normal run: compute + write pending_email.json
+  python run.py --dry-run     # preview email, do NOT write state or pending file
+  python run.py --send-oauth  # also send via Gmail OAuth after writing pending file
+                              #   (for standalone cron without a Claude executor)
   python run.py --companies path/to/other.xlsx
   python run.py --state path/to/other_state.json
+
+Claude Code Routine workflow
+----------------------------
+  1. This script runs the full pipeline and writes state/pending_email.json
+     when there are new PM/PO jobs to report.
+  2. After this script exits, Claude reads the pending email file and creates
+     a Gmail draft via the authenticated Gmail MCP connector:
+       state/pending_email.json -> mcp__Gmail__create_draft
+  3. Claude clears the pending file once the draft is created.
+
+Standalone cron workflow (no Claude executor)
+---------------------------------------------
+  Add --send-oauth to the run command. Requires prior OAuth setup via
+  setup_gmail_auth.py and the google-api-python-client extras installed.
 """
 
 import argparse
@@ -14,6 +31,7 @@ import logging
 import os
 import sys
 from datetime import datetime
+
 
 # ---------------------------------------------------------------------------
 # Logging setup (must be first so all modules inherit the configuration)
@@ -47,12 +65,23 @@ def _setup_logging(log_dir: str = "logs") -> tuple[str, logging.Logger]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Swiss Fintech PM/PO job watcher"
+        description="Swiss Fintech PM/PO job watcher",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=__doc__,
     )
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Run without sending email or updating state",
+        help="Preview email only; do not write state or pending_email.json",
+    )
+    parser.add_argument(
+        "--send-oauth",
+        action="store_true",
+        help=(
+            "Also send the email via Gmail OAuth (standalone cron mode). "
+            "Requires setup_gmail_auth.py to have been run and google-api "
+            "extras installed. Ignored with --dry-run."
+        ),
     )
     parser.add_argument(
         "--companies",
@@ -71,7 +100,9 @@ def main() -> None:
     log_path, log = _setup_logging()
 
     if args.dry_run:
-        log.info("*** DRY-RUN MODE: no email will be sent; state will not change ***")
+        log.info("*** DRY-RUN MODE: no email queued; state will not change ***")
+    if args.send_oauth and not args.dry_run:
+        log.info("OAuth send mode: will attempt to send via Gmail API after pipeline.")
 
     # ------------------------------------------------------------------
     # Step 1: Load companies
@@ -87,7 +118,7 @@ def main() -> None:
     # ------------------------------------------------------------------
     from resolve_careers import resolve_all
 
-    log.info("Resolving career pages (using cache where available)...")
+    log.info("Resolving career pages (cache TTL: 30 days)...")
     resolved_all = resolve_all(companies, log_ref=log)
 
     resolved_ok = [r for r in resolved_all if r.get("status") == "resolved"]
@@ -97,10 +128,9 @@ def main() -> None:
         f"Resolution complete: {len(resolved_ok)} resolved, "
         f"{len(unresolved)} unresolved/errored"
     )
-    if unresolved:
-        for r in unresolved:
-            notes = "; ".join(r.get("notes", []))
-            log.warning(f"  Unresolved: {r['company']} ({r['status']}) -- {notes}")
+    for r in unresolved:
+        notes = "; ".join(r.get("notes", []))
+        log.warning(f"  Unresolved: {r['company']} ({r['status']}) -- {notes}")
 
     # ------------------------------------------------------------------
     # Step 3: Fetch job listings
@@ -138,15 +168,16 @@ def main() -> None:
         )
 
     # ------------------------------------------------------------------
-    # Step 5: Diff against state; notify if new jobs found
+    # Step 5: Diff against state; prepare notification if new jobs found
     # ------------------------------------------------------------------
     from notify import (
         load_state,
         save_state,
         compute_new_jobs,
         update_state,
-        send_digest,
-        preview_digest,
+        prepare_digest,
+        send_via_oauth,
+        clear_pending_email,
     )
 
     is_first_run = not os.path.exists(args.state)
@@ -160,28 +191,49 @@ def main() -> None:
     if is_first_run:
         log.info(
             "FIRST RUN DETECTED: seeding state with all current PM/PO matches. "
-            "No email will be sent. Future runs will report only genuinely new postings."
+            "No email will be queued. Future runs will report only genuinely new postings."
         )
     elif not new_jobs:
-        log.info("No new PM/PO jobs found since last run. No email sent.")
-    else:
-        log.info(f"New jobs to report: {len(new_jobs)}")
+        log.info("No new PM/PO jobs found since last run. No email needed.")
 
     emailed = False
+    pending_written = False
+
     if new_jobs and not is_first_run:
-        if args.dry_run:
-            preview_digest(new_jobs, unresolved_names, total_checked)
-            log.info("[DRY-RUN] Email preview printed above; nothing sent.")
-        else:
-            try:
-                send_digest(new_jobs, unresolved_names, total_checked)
-                emailed = True
-            except Exception as e:
-                log.error(f"Failed to send digest email: {e}")
+        result = prepare_digest(
+            new_jobs,
+            unresolved_names,
+            total_checked,
+            dry_run=args.dry_run,
+        )
+
+        if result and not args.dry_run:
+            subject, body = result
+            pending_written = True
+            log.info(
+                f"Pending email written to state/pending_email.json "
+                f"({len(new_jobs)} new job(s)). "
+                "Claude will create a Gmail draft via MCP."
+            )
+
+            if args.send_oauth:
+                try:
+                    send_via_oauth(subject, body)
+                    clear_pending_email()
+                    emailed = True
+                    log.info("Email sent via Gmail OAuth.")
+                except Exception as e:
+                    log.error(
+                        f"OAuth send failed: {e}. "
+                        "Pending email file retained for Claude MCP fallback."
+                    )
+
+        elif args.dry_run:
+            log.info("[DRY-RUN] Email preview printed above; nothing written.")
 
     # ------------------------------------------------------------------
-    # Update state (skip on dry-run and first-run seeding intentionally
-    # writes state so the next real run has a baseline)
+    # Update state (skipped on dry-run; first-run intentionally writes
+    # state so the next real run has a baseline)
     # ------------------------------------------------------------------
     if not args.dry_run:
         updated = update_state(state, matched_jobs, new_jobs)
@@ -195,16 +247,21 @@ def main() -> None:
     # ------------------------------------------------------------------
     dry_label = " [DRY-RUN]" if args.dry_run else ""
     seed_label = " [SEEDING]" if is_first_run else ""
-    email_status = (
-        "yes" if emailed
-        else "skipped (dry-run)" if args.dry_run
-        else "skipped (first run)" if is_first_run
-        else "no (0 new jobs)"
-    )
+
+    if emailed:
+        email_status = "sent via OAuth"
+    elif args.dry_run:
+        email_status = "skipped (dry-run)"
+    elif is_first_run:
+        email_status = "skipped (first run / seeding)"
+    elif pending_written:
+        email_status = "pending -- awaiting Claude MCP draft creation"
+    else:
+        email_status = "not needed (no new jobs)"
 
     summary = [
         "",
-        "=" * 62,
+        "=" * 66,
         f"Run summary  {datetime.utcnow().strftime('%Y-%m-%d %H:%M UTC')}{dry_label}{seed_label}",
         f"  Companies loaded:      {len(companies)}",
         f"  Resolved:              {len(resolved_ok)}",
@@ -213,12 +270,21 @@ def main() -> None:
         f"  Total postings:        {len(all_jobs)}",
         f"  PM/PO matches:         {len(matched_jobs)}",
         f"  New (not seen before): {len(new_jobs)}",
-        f"  Email sent:            {email_status}",
+        f"  Email status:          {email_status}",
         f"  Log:                   {log_path}",
-        "=" * 62,
+        "=" * 66,
     ]
-    print("\n".join(summary))
+    for line in summary:
+        print(line)
+
     log.info("Run complete.")
+
+    # Signal for the Claude Code Routine executor -- if a pending email was
+    # written and not already sent via OAuth, Claude should now call:
+    #   mcp__Gmail__create_draft with the contents of state/pending_email.json
+    if pending_written and not emailed:
+        print("")
+        print("CLAUDE_ACTION_REQUIRED: create Gmail draft from state/pending_email.json")
 
 
 if __name__ == "__main__":

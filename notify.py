@@ -13,6 +13,10 @@ State file (state/seen_jobs.json) schema per entry:
     }
   }
 
+Pending email file (state/pending_email.json) -- written when there are new
+jobs to report and we are not in dry-run mode.  Claude (or a standalone cron
+script) reads this file and sends/creates-draft accordingly, then clears it.
+
 Jobs not seen for STATE_PRUNE_DAYS days are pruned so they can re-alert
 if a company re-posts the same role later.
 """
@@ -27,6 +31,7 @@ log = logging.getLogger(__name__)
 
 RECIPIENT = "heer.luca@gmail.com"
 STATE_PRUNE_DAYS = 60
+PENDING_EMAIL_PATH = "state/pending_email.json"
 
 
 # -----------------------------------------------------------------------
@@ -45,6 +50,44 @@ def save_state(state_path: str, state: dict) -> None:
     with open(state_path, "w") as f:
         json.dump(state, f, indent=2, default=str)
     log.debug(f"State saved: {len(state)} tracked jobs -> {state_path}")
+
+
+# -----------------------------------------------------------------------
+# Pending email helpers (MCP handoff)
+# -----------------------------------------------------------------------
+
+def write_pending_email(to: str, subject: str, body: str) -> None:
+    """
+    Write the composed email to state/pending_email.json so that Claude
+    (the routine executor) can pick it up and create a Gmail draft via MCP.
+    Also works as a reliable retry mechanism: if Claude fails to create the
+    draft, the file persists and will be retried on the next invocation.
+    """
+    os.makedirs("state", exist_ok=True)
+    payload = {
+        "to": to,
+        "subject": subject,
+        "body": body,
+        "written_at": date.today().isoformat(),
+    }
+    with open(PENDING_EMAIL_PATH, "w") as f:
+        json.dump(payload, f, indent=2)
+    log.info(f"Pending email written to {PENDING_EMAIL_PATH}")
+
+
+def load_pending_email() -> dict | None:
+    """Return the pending email payload dict, or None if no file exists."""
+    if os.path.exists(PENDING_EMAIL_PATH):
+        with open(PENDING_EMAIL_PATH) as f:
+            return json.load(f)
+    return None
+
+
+def clear_pending_email() -> None:
+    """Remove the pending email file after it has been sent/drafted."""
+    if os.path.exists(PENDING_EMAIL_PATH):
+        os.remove(PENDING_EMAIL_PATH)
+        log.debug(f"Cleared {PENDING_EMAIL_PATH}")
 
 
 # -----------------------------------------------------------------------
@@ -100,11 +143,12 @@ def update_state(
 # Email composition
 # -----------------------------------------------------------------------
 
-def _compose_digest(
+def compose_digest(
     new_jobs: list[dict],
     unresolved_companies: list[str],
     total_checked: int,
 ) -> tuple[str, str]:
+    """Return (subject, body) for the digest email."""
     today_str = date.today().strftime("%d.%m.%Y")
     n = len(new_jobs)
 
@@ -133,7 +177,7 @@ def _compose_digest(
     n_unreachable = len(unresolved_companies)
     lines.append(
         f"Geprueft: {total_checked} Firma(en)  |  "
-        f"Nicht erreichbar: {n_unreachable} (siehe unten)"
+        f"Nicht erreichbar: {n_unreachable}"
     )
 
     if unresolved_companies:
@@ -149,26 +193,52 @@ def _compose_digest(
 # Public interface
 # -----------------------------------------------------------------------
 
-def send_digest(
+def prepare_digest(
     new_jobs: list[dict],
     unresolved_companies: list[str],
     total_checked: int,
-) -> None:
-    """Compose and send the digest email. Raises on send failure."""
-    from gmail_send import send_email  # import here to keep dry-run clean
+    dry_run: bool = False,
+) -> tuple[str, str] | None:
+    """
+    Compose the digest and (unless dry_run) write it to the pending email
+    file so Claude can create a Gmail draft via MCP.
 
-    subject, body = _compose_digest(new_jobs, unresolved_companies, total_checked)
+    Returns (subject, body) so callers can also try an OAuth send if they want.
+    Returns None if there are no new jobs.
+    """
+    if not new_jobs:
+        return None
+
+    subject, body = compose_digest(new_jobs, unresolved_companies, total_checked)
+
+    if dry_run:
+        _print_preview(subject, body)
+    else:
+        write_pending_email(RECIPIENT, subject, body)
+
+    return subject, body
+
+
+def send_via_oauth(subject: str, body: str) -> None:
+    """
+    Send the email via the Gmail API using stored OAuth2 credentials.
+    Only needed for standalone cron use; the Claude Code Routine uses MCP instead.
+    Raises RuntimeError if the gmail_send module or credentials are unavailable.
+    """
+    try:
+        from gmail_send import send_email  # noqa: PLC0415
+    except ImportError as e:
+        raise RuntimeError(
+            "gmail_send dependencies not installed (google-api-python-client etc). "
+            "Install the optional [oauth] extras or use MCP mode instead."
+        ) from e
+
     send_email(RECIPIENT, subject, body)
-    log.info(f"Digest sent: {len(new_jobs)} new job(s) -> {RECIPIENT}")
+    log.info(f"Email sent via OAuth to {RECIPIENT} | subject: {subject}")
 
 
-def preview_digest(
-    new_jobs: list[dict],
-    unresolved_companies: list[str],
-    total_checked: int,
-) -> None:
-    """Print the email that would be sent (dry-run mode)."""
-    subject, body = _compose_digest(new_jobs, unresolved_companies, total_checked)
+def _print_preview(subject: str, body: str) -> None:
+    """Print the email preview for dry-run mode."""
     print()
     print("=" * 70)
     print(f"[DRY-RUN] Subject: {subject}")
