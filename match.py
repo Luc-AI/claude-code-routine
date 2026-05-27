@@ -100,9 +100,9 @@ ALLOWLIST_PATTERNS: list[tuple[str, str]] = [
     (r"\bproduct\s+owner\s*[:/]?in\b",     "Product Owner:in"),
     (r"\bproduktverantwortlich\w*\b",      "Produktverantwortliche(r)"),
 
-    # "Product" as the last word in a title (e.g. "Manager Product")
-    (r"\bmanager\s+product\b",             "Manager Product (reversed)"),
-    (r"\bowner,?\s+product\b",             "Owner, Product (reversed)"),
+    # "Product" as the last word in a title (e.g. "Manager Product", "Manager, Product")
+    (r"\bmanager[,]?\s+product\b",         "Manager Product (reversed)"),
+    (r"\bowner[,]?\s+product\b",           "Owner, Product (reversed)"),
 ]
 
 

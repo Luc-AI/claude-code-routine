@@ -138,7 +138,7 @@ def _compose_digest(
 
     if unresolved_companies:
         lines.append("")
-        lines.append("Nicht pruefbar diesen Run:")
+        lines.append("Nicht pruefbar in diesem Run:")
         for name in sorted(unresolved_companies):
             lines.append(f"  - {name}")
 

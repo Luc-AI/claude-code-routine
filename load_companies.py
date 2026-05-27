@@ -69,11 +69,19 @@ def load_companies(path: str = "companies.xlsx") -> list[dict]:
 
 
 def _find_col(df: pd.DataFrame, keywords: list[str]) -> str | None:
-    """Return the first column whose name contains any keyword (case-insensitive)."""
-    for col in df.columns:
-        col_lower = col.lower()
-        if any(kw in col_lower for kw in keywords):
-            return col
+    """
+    Return the first column whose name contains any keyword (case-insensitive).
+    Keywords are checked in priority order: the first keyword that matches any
+    column wins. This ensures 'What they do' is preferred over 'Category' even
+    when 'Category' appears earlier in the sheet.
+    """
+    col_names_lower: list[tuple[str, str]] = [
+        (col.lower(), col) for col in df.columns
+    ]
+    for kw in keywords:
+        for col_lower, col in col_names_lower:
+            if kw in col_lower:
+                return col
     return None
 
 

@@ -1,17 +1,17 @@
 # Core data handling
-pandas==2.2.3
+pandas==3.0.3
 openpyxl==3.1.5
 
 # HTTP + HTML parsing
-requests==2.32.3
-beautifulsoup4==4.12.3
-lxml==5.3.0
+requests==2.33.1
+beautifulsoup4==4.14.3
+lxml==6.1.1
 
 # Web search (DuckDuckGo, no API key required)
-duckduckgo-search==6.3.7
+duckduckgo-search==8.1.1
 
-# Gmail API
-google-api-python-client==2.148.0
-google-auth==2.37.0
-google-auth-httplib2==0.2.0
-google-auth-oauthlib==1.2.1
+# Gmail API (OAuth2 -- no credentials pasted in code; run setup_gmail_auth.py once)
+google-api-python-client==2.196.0
+google-auth==2.53.0
+google-auth-httplib2==0.4.0
+google-auth-oauthlib==1.4.0

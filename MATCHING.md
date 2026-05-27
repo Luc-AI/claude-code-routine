@@ -105,8 +105,17 @@ A title that passes the denylist and matches any of these is INCLUDED.
 
 | Pattern trigger | Label |
 |---|---|
-| "manager product" | Manager Product (reversed) |
-| "owner, product" | Owner, Product (reversed) |
+| "manager product" / "manager, product" | Manager Product (reversed) |
+| "owner product" / "owner, product" | Owner, Product (reversed) |
+
+### Notes
+
+- **Junior Product Manager** is currently INCLUDED (junior is not the same as intern).
+  Add `r"\bjunior\b"` to the denylist to exclude it.
+- **Product Operations Manager** is correctly EXCLUDED -- it does not match
+  "product manager" (word boundary prevents "operations manager" from matching).
+- **CPO** matches as a standalone word. Be aware of false positives like
+  "Chief People Officer" abbreviated the same way -- rare in job titles but possible.
 
 ---
 

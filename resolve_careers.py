@@ -152,14 +152,25 @@ def _sniff_ats_from_page(url: str) -> tuple[str | None, object, bool]:
 
     soup = BeautifulSoup(resp.text, "lxml")
 
-    # Scan links
-    for tag in soup.find_all(["a", "iframe", "link"], href=True, src=True):
-        href = tag.get("href") or tag.get("src") or ""
+    # Scan anchor and link tags (href attribute)
+    for tag in soup.find_all(["a", "link"], href=True):
+        href = tag.get("href", "")
+        if not href:
+            continue
         ats, token = detect_ats_from_url(href)
         if ats:
             return ats, token, False
 
-    # Also scan all text for ATS domain mentions (some pages embed them in JS)
+    # Scan iframes and scripts (src attribute -- some pages embed ATS in an iframe)
+    for tag in soup.find_all(["iframe", "script"], src=True):
+        src = tag.get("src", "")
+        if not src:
+            continue
+        ats, token = detect_ats_from_url(src)
+        if ats:
+            return ats, token, False
+
+    # Also scan raw page text for ATS domain mentions (JS-embedded config strings)
     for pattern, ats, group in ATS_URL_PATTERNS:
         m = re.search(pattern, resp.text, re.I)
         if m and ats:
@@ -167,14 +178,18 @@ def _sniff_ats_from_page(url: str) -> tuple[str | None, object, bool]:
             if ats2:
                 return ats2, token2, False
 
-    # Workday in page text
+    # Workday URLs in page text (multi-group pattern handled separately)
     m = re.search(
         r"([\w-]+)\.(wd\d*|myworkday)\.myworkdayjobs\.com/([^/?#\s\"']+)", resp.text, re.I
     )
     if m:
-        return "workday", {"tenant": m.group(1), "dc": m.group(2), "site": m.group(3).rstrip("/")}, False
+        return (
+            "workday",
+            {"tenant": m.group(1), "dc": m.group(2), "site": m.group(3).rstrip("/")},
+            False,
+        )
 
-    # Detect JS-rendered shell (very little visible text)
+    # Detect JS-rendered shell: very little visible text means dynamic rendering
     visible_text = soup.get_text(separator=" ", strip=True)
     is_js_rendered = len(visible_text) < 250
 
@@ -233,44 +248,46 @@ def _search_for_careers(company: str) -> str | None:
         return None
 
     queries = [
+        f'"{company}" careers jobs Switzerland site:jobs.lever.co OR site:boards.greenhouse.io OR site:personio.de OR site:smartrecruiters.com OR site:ashbyhq.com OR site:teamtailor.com',
         f'"{company}" careers jobs Switzerland',
         f'"{company}" offene Stellen Schweiz',
     ]
 
-    with DDGS() as ddgs:
-        for query in queries:
-            try:
-                results = list(ddgs.text(query, max_results=8))
-                for r in results:
-                    url = r.get("href", "")
-                    if not url:
-                        continue
-                    parsed = urlparse(url)
-                    if any(agg in parsed.netloc for agg in AGGREGATOR_DOMAINS):
-                        continue
-                    # Strongly prefer ATS domains or paths with career keywords
-                    url_lower = url.lower()
-                    if any(
-                        kw in url_lower
-                        for kw in [
-                            "career", "job", "stell", "lever.co", "greenhouse.io",
-                            "workday", "personio", "smartrecruiters", "ashbyhq",
-                            "teamtailor", "recruitee",
-                        ]
-                    ):
-                        return url
-                # Fall back to first non-aggregator result
-                for r in results:
-                    url = r.get("href", "")
-                    parsed = urlparse(url) if url else None
-                    if url and parsed and not any(
-                        agg in parsed.netloc for agg in AGGREGATOR_DOMAINS
-                    ):
-                        return url
-                time.sleep(1.0)
-            except Exception as e:
-                log.warning(f"DuckDuckGo search failed for '{company}': {e}")
-                time.sleep(2.0)
+    _ATS_KEYWORDS = [
+        "career", "job", "stell", "lever.co", "greenhouse.io",
+        "workday", "personio", "smartrecruiters", "ashbyhq",
+        "teamtailor", "recruitee", "join.com",
+    ]
+
+    ddgs = DDGS()
+    for query in queries:
+        try:
+            results = list(ddgs.text(query, max_results=8))
+            # First pass: prefer ATS domains or paths with career keywords
+            for r in results:
+                url = r.get("href", "")
+                if not url:
+                    continue
+                parsed = urlparse(url)
+                if any(agg in parsed.netloc for agg in AGGREGATOR_DOMAINS):
+                    continue
+                url_lower = url.lower()
+                if any(kw in url_lower for kw in _ATS_KEYWORDS):
+                    log.debug(f"  DDG found ATS-matching URL: {url[:80]}")
+                    return url
+            # Second pass: any non-aggregator result
+            for r in results:
+                url = r.get("href", "")
+                if not url:
+                    continue
+                parsed = urlparse(url)
+                if not any(agg in parsed.netloc for agg in AGGREGATOR_DOMAINS):
+                    log.debug(f"  DDG fallback URL: {url[:80]}")
+                    return url
+            time.sleep(1.5)
+        except Exception as e:
+            log.warning(f"DuckDuckGo search failed for '{company}' (query: {query[:40]}...): {e}")
+            time.sleep(3.0)
 
     return None
 

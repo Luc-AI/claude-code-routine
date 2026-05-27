@@ -26,7 +26,6 @@ HEADERS = {
     ),
 }
 TIMEOUT = 20
-_today = date.today().isoformat
 
 
 # -----------------------------------------------------------------------
@@ -294,6 +293,38 @@ def _fetch_recruitee(token: str) -> list[dict]:
         return []
 
 
+def _fetch_join(token: str) -> list[dict]:
+    """
+    Join.com public API. Company pages are at <token>.join.com.
+    The v2 jobs API endpoint returns a paginated list.
+    """
+    try:
+        base = f"https://{token}.join.com" if not token.startswith("http") else token
+        resp = requests.get(
+            f"{base}/api/v2/jobs",
+            headers=HEADERS,
+            timeout=TIMEOUT,
+        )
+        if resp.status_code != 200:
+            # Try a plain HTML scrape as fallback
+            return _fetch_generic_html(base + "/jobs") if base else []
+        data = resp.json()
+        items = data if isinstance(data, list) else data.get("data", data.get("jobs", []))
+        jobs = []
+        for j in items:
+            jobs.append(
+                {
+                    "title": j.get("title", ""),
+                    "location": j.get("location", {}).get("city", "") if isinstance(j.get("location"), dict) else str(j.get("location", "")),
+                    "url": j.get("url", j.get("applyUrl", "")),
+                    "ats_id": str(j.get("id", "")),
+                }
+            )
+        return jobs
+    except Exception:
+        return []
+
+
 def _fetch_generic_html(url: str) -> list[dict]:
     """
     Last-resort HTML scraper for plain career pages.
@@ -344,14 +375,15 @@ def _fetch_generic_html(url: str) -> list[dict]:
 # -----------------------------------------------------------------------
 
 _ATS_FETCHERS = {
-    "greenhouse": lambda t: _fetch_greenhouse(t),
-    "lever": lambda t: _fetch_lever(t),
-    "personio": lambda t: _fetch_personio(t),
-    "smartrecruiters": lambda t: _fetch_smartrecruiters(t),
-    "workday": lambda t: _fetch_workday(t),
-    "ashby": lambda t: _fetch_ashby(t),
-    "teamtailor": lambda t: _fetch_teamtailor(t),
-    "recruitee": lambda t: _fetch_recruitee(t),
+    "greenhouse": _fetch_greenhouse,
+    "lever": _fetch_lever,
+    "personio": _fetch_personio,
+    "smartrecruiters": _fetch_smartrecruiters,
+    "workday": _fetch_workday,
+    "ashby": _fetch_ashby,
+    "teamtailor": _fetch_teamtailor,
+    "recruitee": _fetch_recruitee,
+    "join": _fetch_join,
 }
 
 
