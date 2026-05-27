@@ -152,9 +152,15 @@ def _sniff_ats_from_page(url: str) -> tuple[str | None, object, bool]:
 
     soup = BeautifulSoup(resp.text, "lxml")
 
-    # Scan links
-    for tag in soup.find_all(["a", "iframe", "link"], href=True, src=True):
+    # Scan links -- iterate all candidate tags, check href OR src individually.
+    # NOTE: BeautifulSoup `find_all(..., href=True, src=True)` requires BOTH
+    # attributes to be present on the same element (Boolean AND), which means
+    # ordinary <a href="..."> and <iframe src="..."> tags are never matched.
+    # We must iterate without attribute filters and check each attr manually.
+    for tag in soup.find_all(["a", "iframe", "link"]):
         href = tag.get("href") or tag.get("src") or ""
+        if not href:
+            continue
         ats, token = detect_ats_from_url(href)
         if ats:
             return ats, token, False
@@ -225,52 +231,59 @@ def _probe_domain_for_careers(company: str) -> str | None:
 
 
 def _search_for_careers(company: str) -> str | None:
-    """Use DuckDuckGo to find the careers page."""
+    """Use DuckDuckGo to find the careers page, with rate-limit back-off."""
     try:
         from duckduckgo_search import DDGS
+        from duckduckgo_search.exceptions import RatelimitException
     except ImportError:
         log.warning("duckduckgo-search not installed; skipping web search step")
         return None
+    except Exception:
+        RatelimitException = Exception  # type: ignore[assignment,misc]
 
     queries = [
         f'"{company}" careers jobs Switzerland',
         f'"{company}" offene Stellen Schweiz',
     ]
 
-    with DDGS() as ddgs:
-        for query in queries:
-            try:
+    for attempt, query in enumerate(queries):
+        try:
+            with DDGS() as ddgs:
                 results = list(ddgs.text(query, max_results=8))
-                for r in results:
-                    url = r.get("href", "")
-                    if not url:
-                        continue
-                    parsed = urlparse(url)
-                    if any(agg in parsed.netloc for agg in AGGREGATOR_DOMAINS):
-                        continue
-                    # Strongly prefer ATS domains or paths with career keywords
-                    url_lower = url.lower()
-                    if any(
-                        kw in url_lower
-                        for kw in [
-                            "career", "job", "stell", "lever.co", "greenhouse.io",
-                            "workday", "personio", "smartrecruiters", "ashbyhq",
-                            "teamtailor", "recruitee",
-                        ]
-                    ):
-                        return url
-                # Fall back to first non-aggregator result
-                for r in results:
-                    url = r.get("href", "")
-                    parsed = urlparse(url) if url else None
-                    if url and parsed and not any(
-                        agg in parsed.netloc for agg in AGGREGATOR_DOMAINS
-                    ):
-                        return url
-                time.sleep(1.0)
-            except Exception as e:
-                log.warning(f"DuckDuckGo search failed for '{company}': {e}")
-                time.sleep(2.0)
+            for r in results:
+                url = r.get("href", "")
+                if not url:
+                    continue
+                parsed = urlparse(url)
+                if any(agg in parsed.netloc for agg in AGGREGATOR_DOMAINS):
+                    continue
+                # Strongly prefer ATS domains or paths with career keywords
+                url_lower = url.lower()
+                if any(
+                    kw in url_lower
+                    for kw in [
+                        "career", "job", "stell", "lever.co", "greenhouse.io",
+                        "workday", "personio", "smartrecruiters", "ashbyhq",
+                        "teamtailor", "recruitee", "join.com",
+                    ]
+                ):
+                    return url
+            # Fall back to first non-aggregator result from this query
+            for r in results:
+                url = r.get("href", "")
+                parsed = urlparse(url) if url else None
+                if url and parsed and not any(
+                    agg in parsed.netloc for agg in AGGREGATOR_DOMAINS
+                ):
+                    return url
+            time.sleep(1.5)
+        except RatelimitException:
+            backoff = 4 * (attempt + 1)
+            log.warning(f"DuckDuckGo rate-limited for '{company}'; waiting {backoff}s")
+            time.sleep(backoff)
+        except Exception as e:
+            log.warning(f"DuckDuckGo search failed for '{company}': {e}")
+            time.sleep(2.0)
 
     return None
 

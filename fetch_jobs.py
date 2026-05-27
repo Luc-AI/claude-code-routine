@@ -26,7 +26,6 @@ HEADERS = {
     ),
 }
 TIMEOUT = 20
-_today = date.today().isoformat
 
 
 # -----------------------------------------------------------------------
@@ -172,57 +171,81 @@ def _fetch_personio(token: str) -> list[dict]:
 
 
 def _fetch_smartrecruiters(token: str) -> list[dict]:
-    data = _get(
-        f"https://api.smartrecruiters.com/v1/companies/{token}/postings?limit=100"
-    ).json()
+    """Fetches all pages; SmartRecruiters paginates via offset."""
     jobs = []
-    for j in data.get("content", []):
-        loc = j.get("location") or {}
-        city = loc.get("city", "")
-        country = loc.get("country", "")
-        location = ", ".join(filter(None, [city, country]))
-        jobs.append(
-            {
-                "title": j.get("name", ""),
-                "location": location,
-                "url": j.get("ref", ""),
-                "ats_id": str(j.get("id", "")),
-            }
-        )
+    offset = 0
+    limit = 100
+    while True:
+        data = _get(
+            f"https://api.smartrecruiters.com/v1/companies/{token}/postings"
+            f"?limit={limit}&offset={offset}"
+        ).json()
+        page = data.get("content", [])
+        for j in page:
+            loc = j.get("location") or {}
+            city = loc.get("city", "")
+            country = loc.get("country", "")
+            location = ", ".join(filter(None, [city, country]))
+            jobs.append(
+                {
+                    "title": j.get("name", ""),
+                    "location": location,
+                    "url": j.get("ref", ""),
+                    "ats_id": str(j.get("id", "")),
+                }
+            )
+        total = data.get("totalFound", len(page))
+        offset += limit
+        if offset >= total or not page:
+            break
     return jobs
 
 
 def _fetch_workday(token: dict) -> list[dict]:
+    """
+    Fetches jobs from Workday's CXS JSON endpoint.
+    Paginates until all postings are retrieved; Workday caps each page at 20
+    by default but we request 100 per call to reduce round trips.
+    """
     tenant = token.get("tenant", "")
     dc = token.get("dc", "wd3")
     site = token.get("site", "")
 
-    # The Workday CXS API endpoint
     api_url = f"https://{tenant}.{dc}.myworkdayjobs.com/wday/cxs/{tenant}/{site}/jobs"
-
-    payload = {"limit": 100, "offset": 0, "searchText": ""}
-    resp = requests.post(
-        api_url,
-        json=payload,
-        headers={**HEADERS, "Content-Type": "application/json"},
-        timeout=TIMEOUT,
-    )
-    resp.raise_for_status()
-
     base_url = f"https://{tenant}.{dc}.myworkdayjobs.com"
+
     jobs = []
-    for j in resp.json().get("jobPostings", []):
-        path = j.get("externalPath", "")
-        bullet = j.get("bulletFields", [])
-        ats_id = bullet[0] if bullet else path.split("/")[-1]
-        jobs.append(
-            {
-                "title": j.get("title", ""),
-                "location": j.get("locationsText", ""),
-                "url": base_url + path if path else base_url,
-                "ats_id": ats_id,
-            }
+    offset = 0
+    limit = 100
+
+    while True:
+        payload = {"limit": limit, "offset": offset, "searchText": ""}
+        resp = requests.post(
+            api_url,
+            json=payload,
+            headers={**HEADERS, "Content-Type": "application/json"},
+            timeout=TIMEOUT,
         )
+        resp.raise_for_status()
+        data = resp.json()
+        postings = data.get("jobPostings", [])
+        for j in postings:
+            path = j.get("externalPath", "")
+            bullet = j.get("bulletFields", [])
+            ats_id = bullet[0] if bullet else (path.split("/")[-1] if path else "")
+            jobs.append(
+                {
+                    "title": j.get("title", ""),
+                    "location": j.get("locationsText", ""),
+                    "url": base_url + path if path else base_url,
+                    "ats_id": ats_id,
+                }
+            )
+        total = data.get("total", 0)
+        offset += limit
+        if offset >= total or not postings:
+            break
+
     return jobs
 
 
@@ -294,6 +317,41 @@ def _fetch_recruitee(token: str) -> list[dict]:
         return []
 
 
+def _fetch_join(token: str) -> list[dict]:
+    """
+    Join.com public job feed for company subdomain <token>.join.com.
+    Falls through silently on any error; generic HTML scraping will be
+    attempted by the caller as a last resort.
+    """
+    base = f"https://{token}.join.com" if not token.startswith("http") else token
+    # Join.com exposes a REST API used by their widget / embed pages.
+    for path in ["/api/v1/jobs", "/jobs.json"]:
+        try:
+            resp = requests.get(
+                f"{base}{path}",
+                headers=HEADERS,
+                timeout=TIMEOUT,
+            )
+            if resp.status_code == 200:
+                data = resp.json()
+                items = data if isinstance(data, list) else data.get("jobs", data.get("offers", []))
+                jobs = []
+                for j in items:
+                    jobs.append(
+                        {
+                            "title": j.get("title", j.get("name", "")),
+                            "location": j.get("city", j.get("location", "")),
+                            "url": j.get("url", j.get("link", f"{base}/jobs")),
+                            "ats_id": str(j.get("id", "")),
+                        }
+                    )
+                if jobs:
+                    return jobs
+        except Exception:
+            continue
+    return []
+
+
 def _fetch_generic_html(url: str) -> list[dict]:
     """
     Last-resort HTML scraper for plain career pages.
@@ -352,6 +410,7 @@ _ATS_FETCHERS = {
     "ashby": lambda t: _fetch_ashby(t),
     "teamtailor": lambda t: _fetch_teamtailor(t),
     "recruitee": lambda t: _fetch_recruitee(t),
+    "join": lambda t: _fetch_join(t),
 }
 
 

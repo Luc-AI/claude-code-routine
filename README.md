@@ -12,8 +12,8 @@ of new postings; no email when nothing is new.
 2. Discovers each company's careers page via domain probing and web search.
    Results are cached for 30 days in `cache/careers_map.json`.
 3. Fetches job listings using ATS-specific JSON APIs (Workday, Greenhouse,
-   Lever, Personio, SmartRecruiters, Ashby, Teamtailor, Recruitee) or
-   falls back to HTML scraping.
+   Lever, Personio, SmartRecruiters, Ashby, Teamtailor, Recruitee, Join.com)
+   or falls back to HTML scraping.
 4. Filters listings through an allowlist/denylist matcher (see MATCHING.md).
 5. Diffs against `state/seen_jobs.json` to find genuinely new postings.
 6. Sends a single digest email via the Gmail API if new roles are found.
@@ -153,3 +153,23 @@ Companies whose career page could not be resolved appear in:
 
 To force re-resolution of a specific company, delete its entry from
 `cache/careers_map.json` and re-run.
+
+---
+
+## Expected ATS distribution for Swiss fintechs
+
+The sheet has no career URLs, so the routine discovers them via domain probing
+and web search. Based on the Swiss fintech / DACH market:
+
+| ATS | Why common |
+|---|---|
+| **Personio** | Dominant DACH HR platform; most Swiss scale-up fintechs use it |
+| **Workday** | Larger established players, cantonal bank spin-offs, SIX ecosystem |
+| **Greenhouse** | VC-backed Series B+ fintechs with US investor ties |
+| **Teamtailor** | Growing Nordic/DACH alternative; popular with smaller product teams |
+| Lever, Ashby, SmartRecruiters | Minority but handled natively |
+| Join.com, Recruitee | Occasional; handled natively |
+| Generic HTML | Custom career pages and job boards; scraped as fallback |
+| Unresolved | JS-rendered pages or failed DNS lookups; flagged in the digest |
+
+Personio and Workday together are expected to cover roughly 50-60% of the list.
