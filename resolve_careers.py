@@ -152,9 +152,13 @@ def _sniff_ats_from_page(url: str) -> tuple[str | None, object, bool]:
 
     soup = BeautifulSoup(resp.text, "lxml")
 
-    # Scan links
-    for tag in soup.find_all(["a", "iframe", "link"], href=True, src=True):
-        href = tag.get("href") or tag.get("src") or ""
+    # Scan links -- check href and src independently (not both at once)
+    seen_hrefs: set[str] = set()
+    for tag in soup.find_all(["a", "iframe", "link"]):
+        href = (tag.get("href") or tag.get("src") or "").strip()
+        if not href or href in seen_hrefs:
+            continue
+        seen_hrefs.add(href)
         ats, token = detect_ats_from_url(href)
         if ats:
             return ats, token, False
