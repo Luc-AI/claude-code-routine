@@ -3,10 +3,18 @@
 Swiss Fintech PM/PO Job Watcher - main orchestrator.
 
 Usage:
-  python run.py               # normal run
+  python run.py               # normal run (emails via Gmail connector by default)
   python run.py --dry-run     # everything except email send and state write
   python run.py --companies path/to/other.xlsx
   python run.py --state path/to/other_state.json
+
+Email send modes (set via GMAIL_SEND_MODE env var, or override with --send-mode):
+  connector  (default) -- writes outbox/pending_email.json; Claude sends via Gmail MCP
+  oauth                -- sends immediately via Gmail OAuth2 (run setup_gmail_auth.py first)
+
+Cron + connector mode (two-command chain):
+  python run.py && /opt/node22/bin/claude -p \
+    "Check outbox/pending_email.json and if it exists send it via the Gmail connector, then delete the file."
 """
 
 import argparse
@@ -66,12 +74,30 @@ def main() -> None:
         metavar="PATH",
         help="Path to the seen-jobs state file (default: state/seen_jobs.json)",
     )
+    parser.add_argument(
+        "--send-mode",
+        choices=["connector", "oauth"],
+        default=None,
+        metavar="MODE",
+        help=(
+            "Override GMAIL_SEND_MODE env var. "
+            "'connector' (default): writes outbox file for Claude/MCP send. "
+            "'oauth': sends directly via Gmail API OAuth2."
+        ),
+    )
     args = parser.parse_args()
+
+    # Apply --send-mode override before gmail_send is imported
+    if args.send_mode:
+        os.environ["GMAIL_SEND_MODE"] = args.send_mode
 
     log_path, log = _setup_logging()
 
     if args.dry_run:
         log.info("*** DRY-RUN MODE: no email will be sent; state will not change ***")
+
+    send_mode = os.environ.get("GMAIL_SEND_MODE", "connector").lower()
+    log.info(f"Email send mode: {send_mode}")
 
     # ------------------------------------------------------------------
     # Step 1: Load companies
@@ -168,6 +194,8 @@ def main() -> None:
         log.info(f"New jobs to report: {len(new_jobs)}")
 
     emailed = False
+    outbox_pending = False
+
     if new_jobs and not is_first_run:
         if args.dry_run:
             preview_digest(new_jobs, unresolved_names, total_checked)
@@ -175,13 +203,20 @@ def main() -> None:
         else:
             try:
                 send_digest(new_jobs, unresolved_names, total_checked)
-                emailed = True
+                if send_mode == "connector":
+                    outbox_pending = True
+                    log.info(
+                        "Email written to outbox/pending_email.json. "
+                        "Claude will send it via the Gmail connector."
+                    )
+                else:
+                    emailed = True
             except Exception as e:
-                log.error(f"Failed to send digest email: {e}")
+                log.error(f"Failed to send/queue digest email: {e}")
 
     # ------------------------------------------------------------------
-    # Update state (skip on dry-run and first-run seeding intentionally
-    # writes state so the next real run has a baseline)
+    # Update state (skip on dry-run; first-run seeding writes state so
+    # the next real run has a baseline -- no email on first run)
     # ------------------------------------------------------------------
     if not args.dry_run:
         updated = update_state(state, matched_jobs, new_jobs)
@@ -195,12 +230,17 @@ def main() -> None:
     # ------------------------------------------------------------------
     dry_label = " [DRY-RUN]" if args.dry_run else ""
     seed_label = " [SEEDING]" if is_first_run else ""
-    email_status = (
-        "yes" if emailed
-        else "skipped (dry-run)" if args.dry_run
-        else "skipped (first run)" if is_first_run
-        else "no (0 new jobs)"
-    )
+
+    if emailed:
+        email_status = "yes (sent via OAuth2)"
+    elif outbox_pending:
+        email_status = "queued in outbox (Gmail connector will send)"
+    elif args.dry_run:
+        email_status = "skipped (dry-run)"
+    elif is_first_run:
+        email_status = "skipped (first run - seeding state)"
+    else:
+        email_status = "no (0 new jobs)"
 
     summary = [
         "",
@@ -213,11 +253,18 @@ def main() -> None:
         f"  Total postings:        {len(all_jobs)}",
         f"  PM/PO matches:         {len(matched_jobs)}",
         f"  New (not seen before): {len(new_jobs)}",
-        f"  Email sent:            {email_status}",
+        f"  Email status:          {email_status}",
         f"  Log:                   {log_path}",
         "=" * 62,
     ]
     print("\n".join(summary))
+
+    # Signal to the surrounding Claude session to check the outbox
+    if outbox_pending:
+        print()
+        print("CLAUDE_ACTION: pending email in outbox/pending_email.json")
+        print("  -> please send it via the Gmail connector and then clear the outbox.")
+
     log.info("Run complete.")
 
 
