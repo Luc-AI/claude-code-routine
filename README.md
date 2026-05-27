@@ -12,8 +12,8 @@ of new postings; no email when nothing is new.
 2. Discovers each company's careers page via domain probing and web search.
    Results are cached for 30 days in `cache/careers_map.json`.
 3. Fetches job listings using ATS-specific JSON APIs (Workday, Greenhouse,
-   Lever, Personio, SmartRecruiters, Ashby, Teamtailor, Recruitee) or
-   falls back to HTML scraping.
+   Lever, Personio, SmartRecruiters, Ashby, Teamtailor, Recruitee,
+   SuccessFactors, Workable) or falls back to HTML scraping.
 4. Filters listings through an allowlist/denylist matcher (see MATCHING.md).
 5. Diffs against `state/seen_jobs.json` to find genuinely new postings.
 6. Sends a single digest email via the Gmail API if new roles are found.
@@ -40,7 +40,8 @@ cell containing the text "Company".
 
 ### 3. Authenticate Gmail (one-time setup)
 
-The routine sends email via the Gmail API using OAuth2.
+The routine sends email via the Gmail API using OAuth2. No SMTP and no
+hardcoded credentials are used.
 
 **a) Create Google Cloud credentials:**
 
@@ -49,7 +50,7 @@ The routine sends email via the Gmail API using OAuth2.
 3. Go to "Credentials" -> "Create credentials" -> "OAuth 2.0 Client IDs".
 4. Choose application type: **Desktop app**.
 5. Download the JSON file and save it to `~/.config/gm_credentials.json`.
-   (Or set the `GMAIL_CREDENTIALS_PATH` environment variable to a different path.)
+   (Or set `GMAIL_CREDENTIALS_PATH` to a different path.)
 
 **b) Run the auth flow once:**
 
@@ -58,7 +59,8 @@ python setup_gmail_auth.py
 ```
 
 A browser window opens for Google sign-in. After approval, a token is saved
-to `~/.config/gm_token.json`. The cron job refreshes this token automatically.
+to `~/.config/gm_token.json`. The cron job refreshes this token automatically
+on every subsequent run.
 
 ### 4. First seeding run
 
@@ -105,6 +107,19 @@ finds all jobs already in state and sends no email.
 
 ---
 
+## Advanced flags
+
+```
+python run.py --dry-run                        # preview email, skip send + state write
+python run.py --force-resolve                  # re-probe all career pages, bypass cache
+python run.py --only-company "Neon"            # single-company test run (substring match)
+python run.py --only-company "Neon" --dry-run  # combine flags freely
+python run.py --companies /path/to/other.xlsx  # alternate company list
+python run.py --state /path/to/other.json      # alternate state file
+```
+
+---
+
 ## File structure
 
 ```
@@ -117,7 +132,7 @@ claude-code-routine/
   notify.py               <- state diff and email composition
   gmail_send.py           <- Gmail API send helper
   setup_gmail_auth.py     <- one-time OAuth setup
-  run.py                  <- main orchestrator (--dry-run flag here)
+  run.py                  <- main orchestrator (--dry-run, --force-resolve, --only-company)
   requirements.txt        <- pinned dependencies
   MATCHING.md             <- human-readable matching rules
   cache/
@@ -126,6 +141,7 @@ claude-code-routine/
     seen_jobs.json        <- previously notified job IDs
   logs/
     run_<timestamp>.log   <- one log file per run
+    cron.log              <- cron stdout/stderr (created by cron redirect)
 ```
 
 ---
@@ -151,5 +167,24 @@ Companies whose career page could not be resolved appear in:
 - The digest email footer under "Nicht pruefbar diesen Run"
 - `cache/careers_map.json` with `"status": "unresolved"`
 
-To force re-resolution of a specific company, delete its entry from
-`cache/careers_map.json` and re-run.
+To force re-resolution of a specific company, either:
+- Delete its entry from `cache/careers_map.json` and re-run, or
+- Run: `python run.py --force-resolve --only-company "CompanyName"`
+
+---
+
+## Career page discovery
+
+No career-page URLs are stored in `companies.xlsx`. The routine discovers
+them automatically in this order:
+
+1. **Cache** (fresh entries, TTL 30 days)
+2. **Domain probing** -- constructs URLs like `company.ch/careers`,
+   `company.com/jobs`, etc. and checks via HTTP HEAD
+3. **Web search** (DuckDuckGo) -- falls back to a `"<company> careers Switzerland"`
+   query if domain probing fails
+4. **ATS detection** -- identifies the ATS from the URL or page source
+   (Greenhouse, Lever, Workday, Personio, SmartRecruiters, Ashby,
+   Teamtailor, Recruitee, SuccessFactors, Workable, and more)
+5. **Generic HTML scrape** -- for companies not on a known ATS;
+   JS-rendered pages are flagged in the log rather than silently ignored

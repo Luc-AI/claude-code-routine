@@ -103,6 +103,21 @@ ALLOWLIST_PATTERNS: list[tuple[str, str]] = [
     # "Product" as the last word in a title (e.g. "Manager Product")
     (r"\bmanager\s+product\b",             "Manager Product (reversed)"),
     (r"\bowner,?\s+product\b",             "Owner, Product (reversed)"),
+
+    # Agile chapter/tribe titles common in DACH scale-ups
+    (r"\bproduct\s+chapter\s+lead\b",      "Product Chapter Lead"),
+    (r"\bproduct\s+tribe\s+lead\b",        "Product Tribe Lead"),
+
+    # Associate / junior titles still worth tracking
+    (r"\bassociate\s+product\s+manager\b", "Associate Product Manager"),
+
+    # "Head of Product Management" -- "head of product" already matches this
+    # but add explicit "head of product management" for clarity
+    (r"\bhead\s+of\s+product\s+management\b", "Head of Product Management"),
+
+    # Swiss-German spelling variants
+    (r"\bproduktverantwortung\b",          "Produktverantwortung"),
+    (r"\bprodukt\s*owner\b",               "Produkt Owner (German spaced)"),
 ]
 
 

@@ -53,6 +53,14 @@ ATS_URL_PATTERNS = [
     (r"app\.recruitee\.com/o/([^/?#\s]+)", "recruitee", 1),
     (r"([\w-]+)\.recruitee\.com", "recruitee", 1),
     (r"([\w-]+)\.join\.com", "join", 1),
+    # SuccessFactors: <tenant>.successfactors.com or <tenant>.sapsf.com
+    (r"([\w-]+)\.successfactors\.(?:com|eu)", "successfactors", 1),
+    (r"([\w-]+)\.sapsf\.com", "successfactors", 1),
+    # Jobvite
+    (r"jobs\.jobvite\.com/([^/?#\s]+)", "jobvite", 1),
+    # Pinpoint / Workable
+    (r"([\w-]+)\.pinpointhq\.com", "pinpoint", 1),
+    (r"apply\.workable\.com/([^/?#\s]+)", "workable", 1),
 ]
 
 CAREER_PAGE_PATHS = [
@@ -152,29 +160,43 @@ def _sniff_ats_from_page(url: str) -> tuple[str | None, object, bool]:
 
     soup = BeautifulSoup(resp.text, "lxml")
 
-    # Scan links
-    for tag in soup.find_all(["a", "iframe", "link"], href=True, src=True):
+    # Scan all links and iframes — check href OR src independently (not both required)
+    for tag in soup.find_all(["a", "iframe", "frame"]):
         href = tag.get("href") or tag.get("src") or ""
+        if not href:
+            continue
         ats, token = detect_ats_from_url(href)
         if ats:
             return ats, token, False
 
-    # Also scan all text for ATS domain mentions (some pages embed them in JS)
+    # Scan <link> tags separately (they use href)
+    for tag in soup.find_all("link", href=True):
+        ats, token = detect_ats_from_url(tag["href"])
+        if ats:
+            return ats, token, False
+
+    # Also scan raw page source for ATS domain mentions embedded in JS/JSON
+    # Workday: must be checked before the generic ATS loop to avoid false positives
+    m = re.search(
+        r"([\w-]+)\.(wd\d*|myworkday)\.myworkdayjobs\.com/([^/?#\s\"'<>]+)", resp.text, re.I
+    )
+    if m:
+        return "workday", {
+            "tenant": m.group(1),
+            "dc": m.group(2),
+            "site": m.group(3).rstrip("/"),
+        }, False
+
+    # Generic ATS patterns in page source
     for pattern, ats, group in ATS_URL_PATTERNS:
         m = re.search(pattern, resp.text, re.I)
         if m and ats:
+            # Re-run the full URL detector on the matched fragment to extract token
             ats2, token2 = detect_ats_from_url(m.group(0))
             if ats2:
                 return ats2, token2, False
 
-    # Workday in page text
-    m = re.search(
-        r"([\w-]+)\.(wd\d*|myworkday)\.myworkdayjobs\.com/([^/?#\s\"']+)", resp.text, re.I
-    )
-    if m:
-        return "workday", {"tenant": m.group(1), "dc": m.group(2), "site": m.group(3).rstrip("/")}, False
-
-    # Detect JS-rendered shell (very little visible text)
+    # Detect JS-rendered shell: very little visible text means dynamic rendering
     visible_text = soup.get_text(separator=" ", strip=True)
     is_js_rendered = len(visible_text) < 250
 
@@ -209,10 +231,27 @@ def _candidate_domains(company: str) -> list[str]:
 
 
 def _probe_domain_for_careers(company: str) -> str | None:
-    """Try probing well-known career URL patterns on guessed domains."""
+    """
+    Try probing well-known career URL patterns on guessed domains.
+    Strategy: check if the domain root is live first (cheap HEAD), then probe
+    career paths only on domains that responded.
+    """
+    live_domains: list[str] = []
     for domain in _candidate_domains(company):
+        try:
+            resp = requests.head(
+                domain, headers=HEADERS, timeout=6, allow_redirects=True
+            )
+            if resp.status_code < 400:
+                # Use the final URL after redirects in case it canonicalised
+                live_domains.append(resp.url.rstrip("/"))
+                break  # First live domain wins
+        except requests.RequestException:
+            continue
+
+    for base in live_domains:
         for path in CAREER_PAGE_PATHS:
-            url = domain + path
+            url = base + path
             try:
                 resp = requests.head(
                     url, headers=HEADERS, timeout=8, allow_redirects=True
@@ -354,7 +393,7 @@ def resolve_all(companies: list[dict], log_ref: logging.Logger | None = None) ->
         if (
             cached
             and not _is_stale(cached)
-            and cached.get("status") not in ("unresolved", "error")
+            and cached.get("status") not in ("unresolved", "error", "js_rendered")
         ):
             _log.debug(f"Cache hit: {name} -> {cached.get('ats', '?')}")
             results.append(cached)

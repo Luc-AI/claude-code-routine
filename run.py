@@ -66,6 +66,17 @@ def main() -> None:
         metavar="PATH",
         help="Path to the seen-jobs state file (default: state/seen_jobs.json)",
     )
+    parser.add_argument(
+        "--force-resolve",
+        action="store_true",
+        help="Ignore cache and re-resolve all career pages (useful when debugging)",
+    )
+    parser.add_argument(
+        "--only-company",
+        metavar="NAME",
+        help="Run for a single company only (substring match, case-insensitive). "
+             "Useful for testing a specific entry without a full run.",
+    )
     args = parser.parse_args()
 
     log_path, log = _setup_logging()
@@ -82,10 +93,26 @@ def main() -> None:
     companies = load_companies(args.companies)
     log.info(f"Loaded {len(companies)} companies")
 
+    # Optional single-company filter (for debugging)
+    if args.only_company:
+        needle = args.only_company.lower()
+        companies = [c for c in companies if needle in c["company"].lower()]
+        if not companies:
+            log.error(f"--only-company '{args.only_company}' matched no entries. Exiting.")
+            sys.exit(1)
+        log.info(f"--only-company filter: running for {len(companies)} match(es)")
+
     # ------------------------------------------------------------------
     # Step 2: Resolve career pages (with 30-day cache)
     # ------------------------------------------------------------------
-    from resolve_careers import resolve_all
+    from resolve_careers import resolve_all, _load_cache, _save_cache
+
+    if args.force_resolve:
+        log.info("--force-resolve: clearing cache entries for selected companies")
+        cache = _load_cache()
+        for c in companies:
+            cache.pop(c["company"], None)
+        _save_cache(cache)
 
     log.info("Resolving career pages (using cache where available)...")
     resolved_all = resolve_all(companies, log_ref=log)

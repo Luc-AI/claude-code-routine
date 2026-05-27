@@ -63,12 +63,14 @@ A title that passes the denylist and matches any of these is INCLUDED.
 | "principal product manager" | Principal Product Manager |
 | "staff product manager" | Staff Product Manager |
 | "group product manager" | Group Product Manager |
+| "associate product manager" | Associate Product Manager |
 
 ### Leadership titles
 
 | Pattern trigger | Label |
 |---|---|
 | "head of product" | Head of Product |
+| "head of product management" | Head of Product Management |
 | "director of product" | Director of Product |
 | "vp product" / "vp of product" | VP of Product |
 | "vice president of product" | Vice President of Product |
@@ -91,15 +93,24 @@ A title that passes the denylist and matches any of these is INCLUDED.
 | "platform owner" | Platform Owner |
 | "product strategist" | Product Strategist |
 
+### Agile chapter/tribe titles (DACH scale-ups)
+
+| Pattern trigger | Label |
+|---|---|
+| "product chapter lead" | Product Chapter Lead |
+| "product tribe lead" | Product Tribe Lead |
+
 ### German and inclusive language variants
 
 | Pattern trigger | Label |
 |---|---|
 | "produktmanager" / "produktmanagerin" | Produktmanager(in) |
 | "produkt manager" (spaced) | Produktmanager (spaced) |
+| "produkt owner" (spaced) | Produkt Owner (German spaced) |
 | "product manager:in" / "product manager/in" | Product Manager:in |
 | "product owner:in" / "product owner/in" | Product Owner:in |
 | "produktverantwortliche(r)" | Produktverantwortliche(r) |
+| "produktverantwortung" | Produktverantwortung |
 
 ### Reversed word order
 
