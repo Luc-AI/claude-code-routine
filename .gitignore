@@ -9,8 +9,10 @@ venv/
 # Runtime state and cache (tracked via .gitkeep only)
 cache/careers_map.json
 state/seen_jobs.json
+state/pending_email.json
 logs/run_*.log
 logs/cron.log
+logs/cron_claude.log
 
 # Spreadsheet (user places this; do not commit)
 companies.xlsx

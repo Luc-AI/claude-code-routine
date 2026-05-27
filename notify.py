@@ -1,5 +1,5 @@
 """
-State management and email notification.
+State management, email composition, and notification dispatch.
 
 State file (state/seen_jobs.json) schema per entry:
   {
@@ -15,6 +15,10 @@ State file (state/seen_jobs.json) schema per entry:
 
 Jobs not seen for STATE_PRUNE_DAYS days are pruned so they can re-alert
 if a company re-posts the same role later.
+
+Email dispatch is intentionally NOT done here. run.py writes a
+state/pending_email.json file; the Claude Code layer sends it via the
+Gmail MCP connector (mcp__Gmail__create_draft).
 """
 
 import json
@@ -27,6 +31,7 @@ log = logging.getLogger(__name__)
 
 RECIPIENT = "heer.luca@gmail.com"
 STATE_PRUNE_DAYS = 60
+PENDING_EMAIL_PATH = "state/pending_email.json"
 
 
 # -----------------------------------------------------------------------
@@ -100,11 +105,15 @@ def update_state(
 # Email composition
 # -----------------------------------------------------------------------
 
-def _compose_digest(
+def compose_digest(
     new_jobs: list[dict],
     unresolved_companies: list[str],
     total_checked: int,
 ) -> tuple[str, str]:
+    """
+    Returns (subject, plain_text_body).
+    Called both for actual dispatch and for dry-run preview.
+    """
     today_str = date.today().strftime("%d.%m.%Y")
     n = len(new_jobs)
 
@@ -146,21 +155,61 @@ def _compose_digest(
 
 
 # -----------------------------------------------------------------------
-# Public interface
+# Pending-email file (read by the Claude Code layer for Gmail dispatch)
 # -----------------------------------------------------------------------
 
-def send_digest(
+def write_pending_email(
     new_jobs: list[dict],
     unresolved_companies: list[str],
     total_checked: int,
+    pending_path: str = PENDING_EMAIL_PATH,
 ) -> None:
-    """Compose and send the digest email. Raises on send failure."""
-    from gmail_send import send_email  # import here to keep dry-run clean
+    """
+    Write the digest payload to pending_path as JSON.
+    The Claude Code orchestrator reads this and sends via mcp__Gmail__create_draft.
+    Any previously pending unsent email is replaced (idempotent).
+    """
+    subject, body = compose_digest(new_jobs, unresolved_companies, total_checked)
 
-    subject, body = _compose_digest(new_jobs, unresolved_companies, total_checked)
-    send_email(RECIPIENT, subject, body)
-    log.info(f"Digest sent: {len(new_jobs)} new job(s) -> {RECIPIENT}")
+    payload = {
+        "to": RECIPIENT,
+        "subject": subject,
+        "body": body,
+        "new_jobs_count": len(new_jobs),
+        "created_at": date.today().isoformat(),
+        "sent": False,
+    }
 
+    os.makedirs(os.path.dirname(pending_path) or ".", exist_ok=True)
+    with open(pending_path, "w") as f:
+        json.dump(payload, f, indent=2)
+    log.info(f"Pending email written to {pending_path} ({len(new_jobs)} new job(s))")
+
+
+def mark_email_sent(pending_path: str = PENDING_EMAIL_PATH) -> None:
+    """Update the pending file to record that the draft was dispatched."""
+    if not os.path.exists(pending_path):
+        return
+    with open(pending_path) as f:
+        payload = json.load(f)
+    payload["sent"] = True
+    with open(pending_path, "w") as f:
+        json.dump(payload, f, indent=2)
+    log.debug(f"Marked {pending_path} as sent")
+
+
+def load_pending_email(pending_path: str = PENDING_EMAIL_PATH) -> dict | None:
+    """Return pending email payload if it exists and has not been sent."""
+    if not os.path.exists(pending_path):
+        return None
+    with open(pending_path) as f:
+        payload = json.load(f)
+    return payload if not payload.get("sent") else None
+
+
+# -----------------------------------------------------------------------
+# Dry-run preview
+# -----------------------------------------------------------------------
 
 def preview_digest(
     new_jobs: list[dict],
@@ -168,7 +217,7 @@ def preview_digest(
     total_checked: int,
 ) -> None:
     """Print the email that would be sent (dry-run mode)."""
-    subject, body = _compose_digest(new_jobs, unresolved_companies, total_checked)
+    subject, body = compose_digest(new_jobs, unresolved_companies, total_checked)
     print()
     print("=" * 70)
     print(f"[DRY-RUN] Subject: {subject}")

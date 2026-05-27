@@ -3,10 +3,15 @@
 Swiss Fintech PM/PO Job Watcher - main orchestrator.
 
 Usage:
-  python run.py               # normal run
-  python run.py --dry-run     # everything except email send and state write
+  python run.py                     # normal run (writes pending_email.json if new jobs)
+  python run.py --dry-run           # everything except writing state or pending email
   python run.py --companies path/to/other.xlsx
   python run.py --state path/to/other_state.json
+  python run.py --pending-email path/to/pending.json
+
+Typical Claude Code routine invocation:
+  1. python run.py          -- Python pipeline; leaves pending_email.json if needed
+  2. Claude Code reads pending_email.json and dispatches via mcp__Gmail__create_draft
 """
 
 import argparse
@@ -52,7 +57,7 @@ def main() -> None:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Run without sending email or updating state",
+        help="Run without writing state or pending email; print what would be sent",
     )
     parser.add_argument(
         "--companies",
@@ -66,12 +71,18 @@ def main() -> None:
         metavar="PATH",
         help="Path to the seen-jobs state file (default: state/seen_jobs.json)",
     )
+    parser.add_argument(
+        "--pending-email",
+        default="state/pending_email.json",
+        metavar="PATH",
+        help="Where to write the pending email payload (default: state/pending_email.json)",
+    )
     args = parser.parse_args()
 
     log_path, log = _setup_logging()
 
     if args.dry_run:
-        log.info("*** DRY-RUN MODE: no email will be sent; state will not change ***")
+        log.info("*** DRY-RUN MODE: state will not change; no pending email written ***")
 
     # ------------------------------------------------------------------
     # Step 1: Load companies
@@ -138,14 +149,14 @@ def main() -> None:
         )
 
     # ------------------------------------------------------------------
-    # Step 5: Diff against state; notify if new jobs found
+    # Step 5: Diff against state; write pending email if new jobs found
     # ------------------------------------------------------------------
     from notify import (
         load_state,
         save_state,
         compute_new_jobs,
         update_state,
-        send_digest,
+        write_pending_email,
         preview_digest,
     )
 
@@ -160,28 +171,30 @@ def main() -> None:
     if is_first_run:
         log.info(
             "FIRST RUN DETECTED: seeding state with all current PM/PO matches. "
-            "No email will be sent. Future runs will report only genuinely new postings."
+            "No email will be written. Future runs will report only genuinely new postings."
         )
     elif not new_jobs:
-        log.info("No new PM/PO jobs found since last run. No email sent.")
+        log.info("No new PM/PO jobs found since last run. No email will be sent.")
     else:
         log.info(f"New jobs to report: {len(new_jobs)}")
 
-    emailed = False
+    pending_written = False
     if new_jobs and not is_first_run:
         if args.dry_run:
             preview_digest(new_jobs, unresolved_names, total_checked)
-            log.info("[DRY-RUN] Email preview printed above; nothing sent.")
+            log.info("[DRY-RUN] Email preview printed above; pending file not written.")
         else:
-            try:
-                send_digest(new_jobs, unresolved_names, total_checked)
-                emailed = True
-            except Exception as e:
-                log.error(f"Failed to send digest email: {e}")
+            write_pending_email(
+                new_jobs,
+                unresolved_names,
+                total_checked,
+                pending_path=args.pending_email,
+            )
+            pending_written = True
 
     # ------------------------------------------------------------------
-    # Update state (skip on dry-run and first-run seeding intentionally
-    # writes state so the next real run has a baseline)
+    # Update state (skip on dry-run; first-run seeding writes state so
+    # the next real run has a baseline -- that is intentional)
     # ------------------------------------------------------------------
     if not args.dry_run:
         updated = update_state(state, matched_jobs, new_jobs)
@@ -196,10 +209,10 @@ def main() -> None:
     dry_label = " [DRY-RUN]" if args.dry_run else ""
     seed_label = " [SEEDING]" if is_first_run else ""
     email_status = (
-        "yes" if emailed
+        "pending (pending_email.json written)" if pending_written
         else "skipped (dry-run)" if args.dry_run
-        else "skipped (first run)" if is_first_run
-        else "no (0 new jobs)"
+        else "skipped (first run / seeding)" if is_first_run
+        else "not needed (0 new jobs)"
     )
 
     summary = [
@@ -213,12 +226,18 @@ def main() -> None:
         f"  Total postings:        {len(all_jobs)}",
         f"  PM/PO matches:         {len(matched_jobs)}",
         f"  New (not seen before): {len(new_jobs)}",
-        f"  Email sent:            {email_status}",
+        f"  Email status:          {email_status}",
         f"  Log:                   {log_path}",
         "=" * 62,
     ]
     print("\n".join(summary))
     log.info("Run complete.")
+
+    # Exit code 10 signals to the Claude Code layer that a pending email
+    # was written and needs to be dispatched via the Gmail connector.
+    # Exit code 0 means nothing to send. Exit code 1+ means error.
+    if pending_written:
+        sys.exit(10)
 
 
 if __name__ == "__main__":
