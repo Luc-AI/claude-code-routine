@@ -21,12 +21,13 @@ import json
 import logging
 import os
 from collections import defaultdict
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 log = logging.getLogger(__name__)
 
 RECIPIENT = "heer.luca@gmail.com"
 STATE_PRUNE_DAYS = 60
+OUTBOX_PATH = "outbox/pending_email.json"
 
 
 # -----------------------------------------------------------------------
@@ -148,6 +149,31 @@ def _compose_digest(
 # -----------------------------------------------------------------------
 # Public interface
 # -----------------------------------------------------------------------
+
+def save_pending_email(
+    new_jobs: list[dict],
+    unresolved_companies: list[str],
+    total_checked: int,
+    outbox_path: str = OUTBOX_PATH,
+) -> str:
+    """
+    Write the digest email to a JSON file for Claude to pick up and send
+    via the Gmail MCP connector. Returns the outbox file path.
+    """
+    subject, body = _compose_digest(new_jobs, unresolved_companies, total_checked)
+    os.makedirs(os.path.dirname(outbox_path) or ".", exist_ok=True)
+    payload = {
+        "to": RECIPIENT,
+        "subject": subject,
+        "body": body,
+        "new_job_count": len(new_jobs),
+        "generated_at": datetime.utcnow().isoformat(),
+    }
+    with open(outbox_path, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2, ensure_ascii=False)
+    log.info(f"Pending email written to {outbox_path} ({len(new_jobs)} job(s))")
+    return outbox_path
+
 
 def send_digest(
     new_jobs: list[dict],

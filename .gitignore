@@ -12,5 +12,8 @@ state/seen_jobs.json
 logs/run_*.log
 logs/cron.log
 
+# Transient outbox (created by --prepare-email, deleted after Claude sends draft)
+outbox/*.json
+
 # Spreadsheet (user places this; do not commit)
 companies.xlsx

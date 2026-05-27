@@ -38,41 +38,53 @@ Copy `companies.xlsx` into the repo root. The routine reads the sheet
 named **"All Companies"** and auto-detects the header row by looking for a
 cell containing the text "Company".
 
-### 3. Authenticate Gmail (one-time setup)
+### 3. Gmail -- choose one of two sending modes
 
-The routine sends email via the Gmail API using OAuth2.
+**Mode A (recommended): Claude Code routine with Gmail MCP connector**
 
-**a) Create Google Cloud credentials:**
+If you run this as a scheduled Claude Code routine (claude.ai/code), the Gmail
+MCP connector is already authenticated. No extra setup needed. Claude reads
+`outbox/pending_email.json` after each run and creates a Gmail draft via the
+MCP `create_draft` tool. Review the draft and hit Send.
 
-1. Go to https://console.cloud.google.com/ and create (or select) a project.
-2. Enable the **Gmail API** for the project.
-3. Go to "Credentials" -> "Create credentials" -> "OAuth 2.0 Client IDs".
-4. Choose application type: **Desktop app**.
-5. Download the JSON file and save it to `~/.config/gm_credentials.json`.
-   (Or set the `GMAIL_CREDENTIALS_PATH` environment variable to a different path.)
+See `CLAUDE.md` for the exact routine instructions.
 
-**b) Run the auth flow once:**
+**Mode B: Standalone cron with Gmail OAuth**
+
+For a cron job running without Claude, the script sends email directly via the
+Gmail API.
+
+a) Create a Google Cloud project, enable the Gmail API, and download an
+OAuth 2.0 credentials file (Desktop app type) to `~/.config/gm_credentials.json`.
+
+b) Run the auth flow once:
 
 ```bash
 python setup_gmail_auth.py
 ```
 
-A browser window opens for Google sign-in. After approval, a token is saved
-to `~/.config/gm_token.json`. The cron job refreshes this token automatically.
+A browser window opens for sign-in. The token is saved to
+`~/.config/gm_token.json` and refreshed automatically on every cron run.
 
-### 4. First seeding run
+c) In this mode, run `python run.py` directly (not `--prepare-email`).
+
+### 4. First seeding run (Mode A)
 
 On the very first run the state file does not exist. The routine seeds it
 with all currently open PM/PO roles **without sending an email**. Only
 subsequent runs trigger notifications for genuinely new postings.
 
 ```bash
+# Claude Code routine mode (creates outbox file, not a direct send)
+python run.py --prepare-email
+
+# Standalone cron mode (direct OAuth send)
 python run.py
 ```
 
 Expected output ending with `Email sent: skipped (first run)`.
 
-### 5. Dry-run mode
+### 5. Dry-run mode (both modes)
 
 Use `--dry-run` to preview what would be emailed without sending anything
 or modifying state. Useful for tuning the matcher:
@@ -83,9 +95,17 @@ python run.py --dry-run
 
 ---
 
-## Scheduling (cron)
+## Scheduling
 
-Add the following line to your crontab (`crontab -e`):
+### Option A: Claude Code scheduled routine
+
+Set up a daily scheduled session on claude.ai/code pointing to this repo.
+The `CLAUDE.md` file tells Claude exactly what to run each session. Claude
+handles the Gmail draft creation via MCP connector.
+
+### Option B: System cron (standalone OAuth mode)
+
+Add the following line to your crontab (`crontab -e`) for standalone OAuth mode:
 
 ```
 0 7 * * * TZ=Europe/Zurich /path/to/.venv/bin/python /path/to/claude-code-routine/run.py >> /path/to/claude-code-routine/logs/cron.log 2>&1
@@ -110,18 +130,21 @@ finds all jobs already in state and sends no email.
 ```
 claude-code-routine/
   companies.xlsx          <- you place this here
+  CLAUDE.md               <- Claude Code routine instructions (session steps)
   load_companies.py       <- reads the spreadsheet
   resolve_careers.py      <- discovers career pages and ATS type
   fetch_jobs.py           <- fetches listings from each ATS
   match.py                <- PM/PO title allowlist/denylist matcher
-  notify.py               <- state diff and email composition
-  gmail_send.py           <- Gmail API send helper
-  setup_gmail_auth.py     <- one-time OAuth setup
-  run.py                  <- main orchestrator (--dry-run flag here)
+  notify.py               <- state diff, email composition, outbox writer
+  gmail_send.py           <- Gmail OAuth send helper (Mode B / cron only)
+  setup_gmail_auth.py     <- one-time OAuth setup (Mode B only)
+  run.py                  <- orchestrator (--dry-run, --prepare-email)
   requirements.txt        <- pinned dependencies
   MATCHING.md             <- human-readable matching rules
   cache/
     careers_map.json      <- resolved career URLs (30-day cache)
+  outbox/
+    pending_email.json    <- written by --prepare-email; deleted after send
   state/
     seen_jobs.json        <- previously notified job IDs
   logs/

@@ -55,6 +55,15 @@ def main() -> None:
         help="Run without sending email or updating state",
     )
     parser.add_argument(
+        "--prepare-email",
+        action="store_true",
+        help=(
+            "Write pending email to outbox/pending_email.json and update state, "
+            "but do NOT call gmail_send. Intended for Claude Code routine mode "
+            "where Claude reads the file and sends via Gmail MCP connector."
+        ),
+    )
+    parser.add_argument(
         "--companies",
         default="companies.xlsx",
         metavar="PATH",
@@ -70,8 +79,14 @@ def main() -> None:
 
     log_path, log = _setup_logging()
 
+    if args.dry_run and args.prepare_email:
+        log.error("--dry-run and --prepare-email are mutually exclusive")
+        sys.exit(1)
+
     if args.dry_run:
         log.info("*** DRY-RUN MODE: no email will be sent; state will not change ***")
+    if args.prepare_email:
+        log.info("*** PREPARE-EMAIL MODE: email written to outbox; state updated; no direct send ***")
 
     # ------------------------------------------------------------------
     # Step 1: Load companies
@@ -146,6 +161,7 @@ def main() -> None:
         compute_new_jobs,
         update_state,
         send_digest,
+        save_pending_email,
         preview_digest,
     )
 
@@ -167,11 +183,18 @@ def main() -> None:
     else:
         log.info(f"New jobs to report: {len(new_jobs)}")
 
+    outbox_path: str | None = None
     emailed = False
     if new_jobs and not is_first_run:
         if args.dry_run:
             preview_digest(new_jobs, unresolved_names, total_checked)
             log.info("[DRY-RUN] Email preview printed above; nothing sent.")
+        elif args.prepare_email:
+            outbox_path = save_pending_email(new_jobs, unresolved_names, total_checked)
+            log.info(
+                f"[PREPARE-EMAIL] Pending email written to {outbox_path}. "
+                "Claude should now read it and send via Gmail MCP connector."
+            )
         else:
             try:
                 send_digest(new_jobs, unresolved_names, total_checked)
@@ -180,8 +203,8 @@ def main() -> None:
                 log.error(f"Failed to send digest email: {e}")
 
     # ------------------------------------------------------------------
-    # Update state (skip on dry-run and first-run seeding intentionally
-    # writes state so the next real run has a baseline)
+    # Update state (skip on dry-run; prepare-email DOES update state
+    # since it will be picked up and sent by Claude)
     # ------------------------------------------------------------------
     if not args.dry_run:
         updated = update_state(state, matched_jobs, new_jobs)
@@ -196,7 +219,8 @@ def main() -> None:
     dry_label = " [DRY-RUN]" if args.dry_run else ""
     seed_label = " [SEEDING]" if is_first_run else ""
     email_status = (
-        "yes" if emailed
+        "yes (smtp)" if emailed
+        else f"pending -> {outbox_path}" if outbox_path
         else "skipped (dry-run)" if args.dry_run
         else "skipped (first run)" if is_first_run
         else "no (0 new jobs)"
