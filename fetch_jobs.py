@@ -26,7 +26,6 @@ HEADERS = {
     ),
 }
 TIMEOUT = 20
-_today = date.today().isoformat
 
 
 # -----------------------------------------------------------------------
@@ -294,6 +293,33 @@ def _fetch_recruitee(token: str) -> list[dict]:
         return []
 
 
+def _fetch_join(token: str) -> list[dict]:
+    """
+    Join.com public API.
+    Falls back to empty list on any error so callers can try generic HTML.
+    """
+    try:
+        data = _get(
+            f"https://api.join.com/v1/companies/{token}/jobs",
+            params={"page": 0, "limit": 100, "status": "open"},
+        ).json()
+        jobs = []
+        for j in data.get("jobs", data if isinstance(data, list) else []):
+            loc_obj = j.get("location") or {}
+            city = loc_obj.get("city", "") if isinstance(loc_obj, dict) else str(loc_obj)
+            jobs.append(
+                {
+                    "title": j.get("title", j.get("name", "")),
+                    "location": city,
+                    "url": j.get("url", j.get("applyUrl", "")),
+                    "ats_id": str(j.get("id", j.get("uuid", ""))),
+                }
+            )
+        return jobs
+    except Exception:
+        return []
+
+
 def _fetch_generic_html(url: str) -> list[dict]:
     """
     Last-resort HTML scraper for plain career pages.
@@ -352,6 +378,7 @@ _ATS_FETCHERS = {
     "ashby": lambda t: _fetch_ashby(t),
     "teamtailor": lambda t: _fetch_teamtailor(t),
     "recruitee": lambda t: _fetch_recruitee(t),
+    "join": lambda t: _fetch_join(t),
 }
 
 
@@ -359,6 +386,10 @@ def fetch_jobs_for_company(resolved: dict) -> list[dict]:
     """
     Fetch all jobs for one resolved company entry.
     Raises RuntimeError on failure (caller is expected to catch per-company).
+
+    Unknown ATS types (e.g. SuccessFactors, custom boards) fall back to
+    generic HTML scraping using the careers_url rather than silently
+    returning an empty list.
     """
     company = resolved["company"]
     ats = resolved.get("ats")
@@ -372,10 +403,17 @@ def fetch_jobs_for_company(resolved: dict) -> list[dict]:
         fetcher = _ATS_FETCHERS.get(ats)
         if fetcher:
             raw = fetcher(token)
-        elif ats == "generic_html" and url:
+            # Some ATS fetchers return [] on non-fatal errors; fall back to HTML
+            if not raw and url and ats not in ("generic_html",):
+                log.debug(f"{company}: ATS fetcher returned empty, trying generic HTML")
+                raw = _fetch_generic_html(url)
+        elif url:
+            # Unregistered ATS or generic_html -- try HTML scraping
+            if ats != "generic_html":
+                log.info(f"{company}: unregistered ATS type '{ats}', falling back to HTML scraping")
             raw = _fetch_generic_html(url)
         else:
-            log.warning(f"{company}: unhandled ATS type '{ats}'")
+            log.warning(f"{company}: no URL and unhandled ATS type '{ats}' -- skipping")
             return []
     except Exception as e:
         raise RuntimeError(f"{company} ({ats}): {e}") from e
