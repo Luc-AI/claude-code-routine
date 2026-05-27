@@ -175,3 +175,29 @@ def preview_digest(
     print("-" * 70)
     print(body)
     print("=" * 70)
+
+
+def save_to_outbox(
+    outbox_path: str,
+    new_jobs: list[dict],
+    unresolved_companies: list[str],
+    total_checked: int,
+) -> None:
+    """
+    Write the pending email to a JSON file for Claude to pick up and send
+    via the Gmail MCP connector (mcp__Gmail__create_draft).
+
+    Claude should: read this file, call create_draft with subject/body/to,
+    then delete the file so it does not re-send on the next invocation.
+    """
+    subject, body = _compose_digest(new_jobs, unresolved_companies, total_checked)
+    os.makedirs(os.path.dirname(outbox_path) or ".", exist_ok=True)
+    payload = {
+        "to": RECIPIENT,
+        "subject": subject,
+        "body": body,
+        "new_jobs_count": len(new_jobs),
+    }
+    with open(outbox_path, "w") as f:
+        json.dump(payload, f, indent=2)
+    log.info(f"Pending email written to outbox: {outbox_path}")

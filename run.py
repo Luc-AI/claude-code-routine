@@ -52,7 +52,18 @@ def main() -> None:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Run without sending email or updating state",
+        help="Print what would be emailed; do not send or update state",
+    )
+    parser.add_argument(
+        "--send-mode",
+        choices=["api", "outbox"],
+        default="api",
+        metavar="MODE",
+        help=(
+            "api: send via Gmail OAuth (traditional cron); "
+            "outbox: write to outbox/pending_email.json for Claude to send via Gmail MCP "
+            "(default: api)"
+        ),
     )
     parser.add_argument(
         "--companies",
@@ -66,12 +77,20 @@ def main() -> None:
         metavar="PATH",
         help="Path to the seen-jobs state file (default: state/seen_jobs.json)",
     )
+    parser.add_argument(
+        "--outbox",
+        default="outbox/pending_email.json",
+        metavar="PATH",
+        help="Path for outbox file when --send-mode outbox (default: outbox/pending_email.json)",
+    )
     args = parser.parse_args()
 
     log_path, log = _setup_logging()
 
     if args.dry_run:
         log.info("*** DRY-RUN MODE: no email will be sent; state will not change ***")
+    elif args.send_mode == "outbox":
+        log.info(f"Send mode: outbox -> {args.outbox} (Claude will create Gmail draft)")
 
     # ------------------------------------------------------------------
     # Step 1: Load companies
@@ -147,6 +166,7 @@ def main() -> None:
         update_state,
         send_digest,
         preview_digest,
+        save_to_outbox,
     )
 
     is_first_run = not os.path.exists(args.state)
@@ -168,10 +188,22 @@ def main() -> None:
         log.info(f"New jobs to report: {len(new_jobs)}")
 
     emailed = False
+    outboxed = False
     if new_jobs and not is_first_run:
         if args.dry_run:
             preview_digest(new_jobs, unresolved_names, total_checked)
             log.info("[DRY-RUN] Email preview printed above; nothing sent.")
+        elif args.send_mode == "outbox":
+            try:
+                save_to_outbox(args.outbox, new_jobs, unresolved_names, total_checked)
+                outboxed = True
+                log.info(
+                    f"Outbox written: Claude should now read '{args.outbox}' "
+                    "and create a Gmail draft via mcp__Gmail__create_draft, "
+                    "then delete the file."
+                )
+            except Exception as e:
+                log.error(f"Failed to write outbox file: {e}")
         else:
             try:
                 send_digest(new_jobs, unresolved_names, total_checked)
@@ -196,7 +228,8 @@ def main() -> None:
     dry_label = " [DRY-RUN]" if args.dry_run else ""
     seed_label = " [SEEDING]" if is_first_run else ""
     email_status = (
-        "yes" if emailed
+        "yes (sent via Gmail API)" if emailed
+        else f"pending -> {args.outbox}" if outboxed
         else "skipped (dry-run)" if args.dry_run
         else "skipped (first run)" if is_first_run
         else "no (0 new jobs)"
