@@ -8,6 +8,7 @@ wrap individual company fetches in try/except.
 """
 
 import hashlib
+import json
 import logging
 import re
 import time
@@ -172,23 +173,32 @@ def _fetch_personio(token: str) -> list[dict]:
 
 
 def _fetch_smartrecruiters(token: str) -> list[dict]:
-    data = _get(
-        f"https://api.smartrecruiters.com/v1/companies/{token}/postings?limit=100"
-    ).json()
-    jobs = []
-    for j in data.get("content", []):
-        loc = j.get("location") or {}
-        city = loc.get("city", "")
-        country = loc.get("country", "")
-        location = ", ".join(filter(None, [city, country]))
-        jobs.append(
-            {
-                "title": j.get("name", ""),
-                "location": location,
-                "url": j.get("ref", ""),
-                "ats_id": str(j.get("id", "")),
-            }
-        )
+    jobs: list[dict] = []
+    offset = 0
+    page_size = 100
+    while True:
+        data = _get(
+            f"https://api.smartrecruiters.com/v1/companies/{token}/postings"
+            f"?limit={page_size}&offset={offset}"
+        ).json()
+        content = data.get("content", [])
+        for j in content:
+            loc = j.get("location") or {}
+            city = loc.get("city", "")
+            country = loc.get("country", "")
+            location = ", ".join(filter(None, [city, country]))
+            jobs.append(
+                {
+                    "title": j.get("name", ""),
+                    "location": location,
+                    "url": j.get("ref", ""),
+                    "ats_id": str(j.get("id", "")),
+                }
+            )
+        total_found = data.get("totalFound", len(jobs))
+        offset += len(content)
+        if not content or offset >= total_found:
+            break
     return jobs
 
 
@@ -197,33 +207,45 @@ def _fetch_workday(token: dict) -> list[dict]:
     dc = token.get("dc", "wd3")
     site = token.get("site", "")
 
-    # The Workday CXS API endpoint
+    # The Workday CXS API endpoint -- paginate in batches of 20 (WD default).
     api_url = f"https://{tenant}.{dc}.myworkdayjobs.com/wday/cxs/{tenant}/{site}/jobs"
-
-    payload = {"limit": 100, "offset": 0, "searchText": ""}
-    resp = requests.post(
-        api_url,
-        json=payload,
-        headers={**HEADERS, "Content-Type": "application/json"},
-        timeout=TIMEOUT,
-    )
-    resp.raise_for_status()
-
     base_url = f"https://{tenant}.{dc}.myworkdayjobs.com"
-    jobs = []
-    for j in resp.json().get("jobPostings", []):
-        path = j.get("externalPath", "")
-        bullet = j.get("bulletFields", [])
-        ats_id = bullet[0] if bullet else path.split("/")[-1]
-        jobs.append(
-            {
-                "title": j.get("title", ""),
-                "location": j.get("locationsText", ""),
-                "url": base_url + path if path else base_url,
-                "ats_id": ats_id,
-            }
+
+    all_jobs: list[dict] = []
+    offset = 0
+    page_size = 20  # Workday's stable page size
+
+    while True:
+        payload = {"limit": page_size, "offset": offset, "searchText": ""}
+        resp = requests.post(
+            api_url,
+            json=payload,
+            headers={**HEADERS, "Content-Type": "application/json"},
+            timeout=TIMEOUT,
         )
-    return jobs
+        resp.raise_for_status()
+        data = resp.json()
+        postings = data.get("jobPostings", [])
+        total = data.get("total", 0)
+
+        for j in postings:
+            path = j.get("externalPath", "")
+            bullet = j.get("bulletFields", [])
+            ats_id = bullet[0] if bullet else (path.split("/")[-1] or path)
+            all_jobs.append(
+                {
+                    "title": j.get("title", ""),
+                    "location": j.get("locationsText", ""),
+                    "url": base_url + path if path else base_url,
+                    "ats_id": ats_id,
+                }
+            )
+
+        offset += len(postings)
+        if not postings or offset >= total:
+            break
+
+    return all_jobs
 
 
 def _fetch_ashby(token: str) -> list[dict]:
@@ -245,34 +267,74 @@ def _fetch_ashby(token: str) -> list[dict]:
 
 def _fetch_teamtailor(token: str) -> list[dict]:
     """
-    Teamtailor's public job feed. Works on <company>.teamtailor.com subdomains.
-    Some companies use custom domains; those fall through to generic HTML.
+    Teamtailor career pages.  Strategy (in order):
+      1. JSON-LD <script type="application/ld+json"> blocks on /jobs page.
+      2. HTML scraping of job links from the /jobs page.
+    Teamtailor does not expose a public JSON API without a private key.
     """
     base = f"https://{token}.teamtailor.com" if not token.startswith("http") else token
-    # Teamtailor exposes jobs.json on their CDN-backed pages
+    jobs_url = base.rstrip("/") + "/jobs"
+
     try:
-        resp = requests.get(
-            f"{base}/jobs.json",
-            headers=HEADERS,
-            timeout=TIMEOUT,
+        resp = requests.get(jobs_url, headers=HEADERS, timeout=TIMEOUT)
+        if resp.status_code != 200:
+            return []
+    except requests.RequestException:
+        return []
+
+    soup = BeautifulSoup(resp.text, "lxml")
+    jobs: list[dict] = []
+
+    # --- Strategy 1: JSON-LD structured data ---
+    for script in soup.find_all("script", type="application/ld+json"):
+        try:
+            payload = json.loads(script.string or "")
+            # May be a single object or a list
+            items = payload if isinstance(payload, list) else [payload]
+            for item in items:
+                if item.get("@type") == "JobPosting":
+                    loc_block = item.get("jobLocation") or {}
+                    if isinstance(loc_block, list):
+                        loc_block = loc_block[0] if loc_block else {}
+                    addr = loc_block.get("address") or {}
+                    city = addr.get("addressLocality", "")
+                    country = addr.get("addressCountry", "")
+                    location = ", ".join(filter(None, [city, country]))
+                    jobs.append(
+                        {
+                            "title": item.get("title", ""),
+                            "location": location,
+                            "url": item.get("url", ""),
+                            "ats_id": None,
+                        }
+                    )
+        except Exception:
+            pass
+
+    if jobs:
+        return jobs
+
+    # --- Strategy 2: HTML link scraping ---
+    for el in soup.find_all(
+        ["li", "div", "article"],
+        class_=re.compile(r"job|position|posting|opening|vacancy|role", re.I),
+    ):
+        link = el.find("a", href=True)
+        title_el = el.find(
+            re.compile(r"h[1-6]|span|strong"),
+            class_=re.compile(r"title|name|role|position", re.I),
         )
-        if resp.status_code == 200:
-            data = resp.json()
-            jobs = []
-            for j in data.get("jobs", data if isinstance(data, list) else []):
-                attrs = j.get("attributes", j)
-                jobs.append(
-                    {
-                        "title": attrs.get("title", ""),
-                        "location": attrs.get("location", ""),
-                        "url": attrs.get("career-site-url", attrs.get("url", "")),
-                        "ats_id": str(j.get("id", "")),
-                    }
-                )
-            return jobs
-    except Exception:
-        pass
-    return []
+        if not title_el and link:
+            title_el = link
+        if not title_el:
+            continue
+        title = title_el.get_text(strip=True)
+        if not title:
+            continue
+        href = urljoin(jobs_url, link["href"]) if link else jobs_url
+        jobs.append({"title": title, "location": "", "url": href, "ats_id": None})
+
+    return jobs
 
 
 def _fetch_recruitee(token: str) -> list[dict]:

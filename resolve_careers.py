@@ -152,9 +152,16 @@ def _sniff_ats_from_page(url: str) -> tuple[str | None, object, bool]:
 
     soup = BeautifulSoup(resp.text, "lxml")
 
-    # Scan links
-    for tag in soup.find_all(["a", "iframe", "link"], href=True, src=True):
-        href = tag.get("href") or tag.get("src") or ""
+    # Scan <a> href and <iframe>/<script> src separately -- BeautifulSoup
+    # requires ALL listed keyword attrs to be present if you pass multiple
+    # kwargs, so we do two passes instead of one combined call.
+    href_candidates: list[str] = []
+    for tag in soup.find_all(["a"], href=True):
+        href_candidates.append(tag["href"])
+    for tag in soup.find_all(["iframe", "script", "link"], src=True):
+        href_candidates.append(tag["src"])
+
+    for href in href_candidates:
         ats, token = detect_ats_from_url(href)
         if ats:
             return ats, token, False

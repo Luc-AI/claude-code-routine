@@ -168,6 +168,7 @@ def main() -> None:
         log.info(f"New jobs to report: {len(new_jobs)}")
 
     emailed = False
+    mcp_pending = False
     if new_jobs and not is_first_run:
         if args.dry_run:
             preview_digest(new_jobs, unresolved_names, total_checked)
@@ -175,7 +176,12 @@ def main() -> None:
         else:
             try:
                 send_digest(new_jobs, unresolved_names, total_checked)
-                emailed = True
+                # Detect whether we staged the email for MCP pickup
+                from gmail_send import PENDING_EMAIL_PATH, _resolve_mode
+                if _resolve_mode() == "mcp" and os.path.exists(PENDING_EMAIL_PATH):
+                    mcp_pending = True
+                else:
+                    emailed = True
             except Exception as e:
                 log.error(f"Failed to send digest email: {e}")
 
@@ -197,6 +203,7 @@ def main() -> None:
     seed_label = " [SEEDING]" if is_first_run else ""
     email_status = (
         "yes" if emailed
+        else "queued for MCP connector" if mcp_pending
         else "skipped (dry-run)" if args.dry_run
         else "skipped (first run)" if is_first_run
         else "no (0 new jobs)"
