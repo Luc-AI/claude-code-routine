@@ -154,8 +154,13 @@ def main() -> None:
 
     new_jobs = compute_new_jobs(matched_jobs, state)
 
-    unresolved_names = [r["company"] for r in unresolved]
-    total_checked = len(resolved_ok)
+    # Companies that resolved but then failed during fetching are also unreachable
+    # for this run and should appear in the digest's coverage-gap footer.
+    unresolved_names = (
+        [r["company"] for r in unresolved]
+        + [c for c, _ in fetch_errors]
+    )
+    total_checked = len(resolved_ok) - len(fetch_errors)
 
     if is_first_run:
         log.info(
