@@ -11,8 +11,8 @@ import hashlib
 import logging
 import re
 import time
-from datetime import datetime, date
-from urllib.parse import urljoin, urlparse
+from datetime import date
+from urllib.parse import urljoin
 
 import requests
 from bs4 import BeautifulSoup
@@ -26,7 +26,6 @@ HEADERS = {
     ),
 }
 TIMEOUT = 20
-_today = date.today().isoformat
 
 
 # -----------------------------------------------------------------------
@@ -111,44 +110,94 @@ def _fetch_lever(token: str) -> list[dict]:
 
 
 def _fetch_personio(token: str) -> list[dict]:
-    """Try JSON endpoint first, then XML, then .com variant."""
+    """
+    Try multiple Personio endpoints in order of preference:
+      1. Newer v1 REST API (positions list)
+      2. Legacy search.json endpoint
+      3. XML feed
+    Falls back silently between attempts; returns [] if all fail.
+    """
     bases = [
         f"https://{token}.jobs.personio.de",
         f"https://{token}.jobs.personio.com",
     ]
     for base in bases:
-        # Try JSON
+        # -- Attempt 1: newer Personio v1 API --
+        for api_path in [
+            "/api/v1/positions",
+            "/api/v1/positions?language=en",
+        ]:
+            try:
+                resp = requests.get(
+                    base + api_path,
+                    headers={**HEADERS, "Accept": "application/json"},
+                    timeout=TIMEOUT,
+                )
+                if resp.status_code == 200:
+                    payload = resp.json()
+                    # v1 returns {"data": [...]} or plain list
+                    items = (
+                        payload.get("data", payload)
+                        if isinstance(payload, dict)
+                        else payload
+                    )
+                    if isinstance(items, list) and items:
+                        jobs = []
+                        for j in items:
+                            attrs = j.get("attributes", j)
+                            office = attrs.get("office") or {}
+                            if isinstance(office, dict):
+                                loc = office.get("name", "")
+                            else:
+                                loc = str(office)
+                            jid = str(j.get("id", attrs.get("id", "")))
+                            jobs.append(
+                                {
+                                    "title": attrs.get("name", attrs.get("title", "")),
+                                    "location": loc,
+                                    "url": f"{base}/job/{jid}",
+                                    "ats_id": jid,
+                                }
+                            )
+                        return jobs
+            except Exception:
+                pass
+
+        # -- Attempt 2: legacy search.json --
         for path in ["/search.json?language=en", "/search.json"]:
             try:
                 resp = requests.get(base + path, headers=HEADERS, timeout=TIMEOUT)
                 if resp.status_code == 200:
                     payload = resp.json()
-                    items = payload if isinstance(payload, list) else payload.get("positions", payload.get("jobs", []))
-                    jobs = []
-                    for j in items:
-                        office = j.get("office", {})
-                        if isinstance(office, dict):
-                            loc = office.get("name", "")
-                        else:
-                            loc = str(office)
-                        jobs.append(
-                            {
-                                "title": j.get("name", j.get("title", "")),
-                                "location": loc,
-                                "url": f"{base}/job/{j.get('id', '')}",
-                                "ats_id": str(j.get("id", "")),
-                            }
-                        )
-                    if jobs:
+                    items = (
+                        payload
+                        if isinstance(payload, list)
+                        else payload.get("positions", payload.get("jobs", []))
+                    )
+                    if items:
+                        jobs = []
+                        for j in items:
+                            office = j.get("office", {})
+                            loc = office.get("name", "") if isinstance(office, dict) else str(office)
+                            jid = str(j.get("id", ""))
+                            jobs.append(
+                                {
+                                    "title": j.get("name", j.get("title", "")),
+                                    "location": loc,
+                                    "url": f"{base}/job/{jid}",
+                                    "ats_id": jid,
+                                }
+                            )
                         return jobs
             except Exception:
                 pass
 
-        # Try XML feed
+        # -- Attempt 3: XML feed --
         try:
             resp = requests.get(base + "/xml", headers=HEADERS, timeout=TIMEOUT)
             if resp.status_code == 200:
                 from lxml import etree  # noqa: PLC0415
+
                 root = etree.fromstring(resp.content)
                 jobs = []
                 for pos in root.findall(".//position"):
@@ -157,8 +206,12 @@ def _fetch_personio(token: str) -> list[dict]:
                     office_el = pos.find("office")
                     jobs.append(
                         {
-                            "title": name_el.text.strip() if name_el is not None and name_el.text else "",
-                            "location": office_el.text.strip() if office_el is not None and office_el.text else "",
+                            "title": name_el.text.strip()
+                            if name_el is not None and name_el.text
+                            else "",
+                            "location": office_el.text.strip()
+                            if office_el is not None and office_el.text
+                            else "",
                             "url": f"{base}/job/{jid}",
                             "ats_id": jid,
                         }
@@ -197,8 +250,10 @@ def _fetch_workday(token: dict) -> list[dict]:
     dc = token.get("dc", "wd3")
     site = token.get("site", "")
 
-    # The Workday CXS API endpoint
-    api_url = f"https://{tenant}.{dc}.myworkdayjobs.com/wday/cxs/{tenant}/{site}/jobs"
+    # Workday CXS API endpoint (JSON, no auth required for public boards)
+    api_url = (
+        f"https://{tenant}.{dc}.myworkdayjobs.com/wday/cxs/{tenant}/{site}/jobs"
+    )
 
     payload = {"limit": 100, "offset": 0, "searchText": ""}
     resp = requests.post(
@@ -245,39 +300,89 @@ def _fetch_ashby(token: str) -> list[dict]:
 
 def _fetch_teamtailor(token: str) -> list[dict]:
     """
-    Teamtailor's public job feed. Works on <company>.teamtailor.com subdomains.
-    Some companies use custom domains; those fall through to generic HTML.
+    Teamtailor career sites expose jobs via a JSON:API endpoint at /jobs.json.
+    The response uses JSON:API format with top-level 'data' array.
+    Falls back to an XML feed at /feeds/jobs.xml if JSON fails.
     """
-    base = f"https://{token}.teamtailor.com" if not token.startswith("http") else token
-    # Teamtailor exposes jobs.json on their CDN-backed pages
+    base = (
+        f"https://{token}.teamtailor.com"
+        if not token.startswith("http")
+        else token
+    )
+
+    # Try JSON:API endpoint
     try:
         resp = requests.get(
             f"{base}/jobs.json",
+            headers={**HEADERS, "Accept": "application/vnd.api+json"},
+            timeout=TIMEOUT,
+        )
+        if resp.status_code == 200:
+            payload = resp.json()
+            # JSON:API format: {"data": [{"id": ..., "attributes": {...}}]}
+            items = payload.get("data", payload) if isinstance(payload, dict) else payload
+            jobs = []
+            for j in items:
+                if isinstance(j, dict) and "attributes" in j:
+                    attrs = j["attributes"]
+                else:
+                    attrs = j
+                # Location may be nested under 'locations' relationship
+                loc = attrs.get("location", attrs.get("city", ""))
+                apply_url = attrs.get(
+                    "career-site-url",
+                    attrs.get("career_site_url", f"{base}/jobs/{j.get('id', '')}"),
+                )
+                jobs.append(
+                    {
+                        "title": attrs.get("title", ""),
+                        "location": str(loc) if loc else "",
+                        "url": apply_url,
+                        "ats_id": str(j.get("id", "")),
+                    }
+                )
+            if jobs:
+                return jobs
+    except Exception:
+        pass
+
+    # Fallback: XML feed
+    try:
+        resp = requests.get(
+            f"{base}/feeds/jobs.xml",
             headers=HEADERS,
             timeout=TIMEOUT,
         )
         if resp.status_code == 200:
-            data = resp.json()
+            from lxml import etree  # noqa: PLC0415
+
+            root = etree.fromstring(resp.content)
             jobs = []
-            for j in data.get("jobs", data if isinstance(data, list) else []):
-                attrs = j.get("attributes", j)
+            for item in root.findall(".//item"):
+                title_el = item.find("title")
+                link_el = item.find("link")
                 jobs.append(
                     {
-                        "title": attrs.get("title", ""),
-                        "location": attrs.get("location", ""),
-                        "url": attrs.get("career-site-url", attrs.get("url", "")),
-                        "ats_id": str(j.get("id", "")),
+                        "title": title_el.text.strip() if title_el is not None and title_el.text else "",
+                        "location": "",
+                        "url": link_el.text.strip() if link_el is not None and link_el.text else "",
+                        "ats_id": None,
                     }
                 )
             return jobs
     except Exception:
         pass
+
     return []
 
 
 def _fetch_recruitee(token: str) -> list[dict]:
     try:
-        base = f"https://{token}.recruitee.com" if not token.startswith("http") else token
+        base = (
+            f"https://{token}.recruitee.com"
+            if not token.startswith("http")
+            else token
+        )
         data = _get(f"{base}/api/offers").json()
         jobs = []
         for j in data.get("offers", []):
@@ -297,7 +402,7 @@ def _fetch_recruitee(token: str) -> list[dict]:
 def _fetch_generic_html(url: str) -> list[dict]:
     """
     Last-resort HTML scraper for plain career pages.
-    Flags a ValueError if the page looks JS-rendered (nearly empty body).
+    Raises ValueError if the page looks JS-rendered (nearly empty body).
     """
     resp = _get(url)
     soup = BeautifulSoup(resp.text, "lxml")
@@ -314,12 +419,17 @@ def _fetch_generic_html(url: str) -> list[dict]:
     # Strategy: find elements with job/vacancy/opening class names
     containers = soup.find_all(
         ["li", "article", "div", "tr"],
-        class_=re.compile(r"job|position|posting|opening|vacancy|role|career|listing", re.I),
+        class_=re.compile(
+            r"job|position|posting|opening|vacancy|role|career|listing", re.I
+        ),
     )
     for el in containers:
         link = el.find("a", href=True)
         # Try heading then link text as title
-        title_el = el.find(re.compile(r"h[1-6]|strong"), class_=re.compile(r"title|name|role|position", re.I))
+        title_el = el.find(
+            re.compile(r"h[1-6]|strong"),
+            class_=re.compile(r"title|name|role|position", re.I),
+        )
         if not title_el:
             title_el = el.find(re.compile(r"h[1-6]"))
         if not title_el and link:
@@ -344,14 +454,14 @@ def _fetch_generic_html(url: str) -> list[dict]:
 # -----------------------------------------------------------------------
 
 _ATS_FETCHERS = {
-    "greenhouse": lambda t: _fetch_greenhouse(t),
-    "lever": lambda t: _fetch_lever(t),
-    "personio": lambda t: _fetch_personio(t),
-    "smartrecruiters": lambda t: _fetch_smartrecruiters(t),
-    "workday": lambda t: _fetch_workday(t),
-    "ashby": lambda t: _fetch_ashby(t),
-    "teamtailor": lambda t: _fetch_teamtailor(t),
-    "recruitee": lambda t: _fetch_recruitee(t),
+    "greenhouse": _fetch_greenhouse,
+    "lever": _fetch_lever,
+    "personio": _fetch_personio,
+    "smartrecruiters": _fetch_smartrecruiters,
+    "workday": _fetch_workday,
+    "ashby": _fetch_ashby,
+    "teamtailor": _fetch_teamtailor,
+    "recruitee": _fetch_recruitee,
 }
 
 
@@ -380,4 +490,6 @@ def fetch_jobs_for_company(resolved: dict) -> list[dict]:
     except Exception as e:
         raise RuntimeError(f"{company} ({ats}): {e}") from e
 
+    # Polite delay between companies
+    time.sleep(0.5)
     return _normalise(company, raw)

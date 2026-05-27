@@ -5,9 +5,10 @@ Results are cached in cache/careers_map.json for 30 days.
 Resolution order per company:
   1. Cache (if fresh and previously succeeded)
   2. Direct URL probing on guessed domains (fast, no search quota used)
+     -- .ch TLDs probed first since these are Swiss companies
   3. DuckDuckGo web search as fallback
   4. ATS detection from URL pattern
-  5. ATS detection by sniffing page source links / iframes
+  5. ATS detection by sniffing page source links / iframes / inline JS
   6. Flag as 'js_rendered' if page body is nearly empty
   7. Fall back to generic HTML scraping if no ATS detected
 """
@@ -55,20 +56,21 @@ ATS_URL_PATTERNS = [
     (r"([\w-]+)\.join\.com", "join", 1),
 ]
 
+# Career page path candidates -- .ch TLD paths first, then common English ones.
+# Limited to the most likely paths to avoid flooding servers.
 CAREER_PAGE_PATHS = [
     "/careers",
     "/jobs",
+    "/karriere",
     "/en/careers",
     "/en/jobs",
     "/de/karriere",
-    "/karriere",
     "/career",
     "/work-with-us",
-    "/stellenangebote",
-    "/offene-stellen",
-    "/open-positions",
     "/about/careers",
     "/company/careers",
+    "/offene-stellen",
+    "/open-positions",
 ]
 
 AGGREGATOR_DOMAINS = {
@@ -140,7 +142,7 @@ def detect_ats_from_url(url: str) -> tuple[str | None, object]:
 
 def _sniff_ats_from_page(url: str) -> tuple[str | None, object, bool]:
     """
-    Fetch the page and scan links/iframes for known ATS domains.
+    Fetch the page and scan links/iframes/scripts for known ATS domains.
     Returns (ats_name, token, is_js_rendered).
     """
     try:
@@ -152,29 +154,37 @@ def _sniff_ats_from_page(url: str) -> tuple[str | None, object, bool]:
 
     soup = BeautifulSoup(resp.text, "lxml")
 
-    # Scan links
-    for tag in soup.find_all(["a", "iframe", "link"], href=True, src=True):
-        href = tag.get("href") or tag.get("src") or ""
-        ats, token = detect_ats_from_url(href)
+    # Scan all links and embedded resources (href OR src -- checked separately)
+    for tag in soup.find_all(["a", "iframe", "link", "script"]):
+        ref = tag.get("href") or tag.get("src") or ""
+        if not ref:
+            continue
+        ats, token = detect_ats_from_url(ref)
         if ats:
             return ats, token, False
 
-    # Also scan all text for ATS domain mentions (some pages embed them in JS)
+    # Also scan raw page text for ATS domain mentions embedded in JS bundles
     for pattern, ats, group in ATS_URL_PATTERNS:
         m = re.search(pattern, resp.text, re.I)
-        if m and ats:
+        if m:
             ats2, token2 = detect_ats_from_url(m.group(0))
             if ats2:
                 return ats2, token2, False
 
-    # Workday in page text
+    # Workday in page text (multi-group, needs special handling)
     m = re.search(
-        r"([\w-]+)\.(wd\d*|myworkday)\.myworkdayjobs\.com/([^/?#\s\"']+)", resp.text, re.I
+        r"([\w-]+)\.(wd\d*|myworkday)\.myworkdayjobs\.com/([^/?#\s\"']+)",
+        resp.text,
+        re.I,
     )
     if m:
-        return "workday", {"tenant": m.group(1), "dc": m.group(2), "site": m.group(3).rstrip("/")}, False
+        return (
+            "workday",
+            {"tenant": m.group(1), "dc": m.group(2), "site": m.group(3).rstrip("/")},
+            False,
+        )
 
-    # Detect JS-rendered shell (very little visible text)
+    # Detect JS-rendered shell: very little visible text in body
     visible_text = soup.get_text(separator=" ", strip=True)
     is_js_rendered = len(visible_text) < 250
 
@@ -190,27 +200,44 @@ def _slug(company: str) -> str:
 
 
 def _candidate_domains(company: str) -> list[str]:
+    """
+    Generate candidate root domains for a company.
+    Swiss companies: prioritise .ch and .io, then .com.
+    Also try first-word-only slugs for multi-word names.
+    """
     slug = _slug(company)
-    # Words that are commonly part of Swiss fintech brand names but not domains
-    tld_variants = [
-        f"https://www.{slug}.com",
-        f"https://{slug}.com",
+    domains = [
         f"https://www.{slug}.ch",
         f"https://{slug}.ch",
         f"https://www.{slug}.io",
         f"https://{slug}.io",
+        f"https://www.{slug}.com",
+        f"https://{slug}.com",
     ]
-    # Handle multi-word names: "Neon Bank" -> try "neonbank", "neon"
     if " " in company:
         first_word = _slug(company.split()[0])
-        for tld in [".com", ".ch", ".io"]:
-            tld_variants.append(f"https://{first_word}{tld}")
-    return tld_variants
+        if first_word != slug:
+            for tld in [".ch", ".io", ".com"]:
+                domains.append(f"https://{first_word}{tld}")
+    return domains
 
 
 def _probe_domain_for_careers(company: str) -> str | None:
-    """Try probing well-known career URL patterns on guessed domains."""
+    """
+    Try HEAD requests on guessed domain+path combinations.
+    Returns the first 200-OK URL found, or None.
+    """
     for domain in _candidate_domains(company):
+        # First verify the root domain is reachable (avoids hammering dead domains)
+        try:
+            root_resp = requests.head(
+                domain, headers=HEADERS, timeout=6, allow_redirects=True
+            )
+            if root_resp.status_code not in (200, 301, 302, 403):
+                continue  # domain not live, skip all paths
+        except requests.RequestException:
+            continue
+
         for path in CAREER_PAGE_PATHS:
             url = domain + path
             try:
@@ -221,6 +248,7 @@ def _probe_domain_for_careers(company: str) -> str | None:
                     return resp.url
             except requests.RequestException:
                 continue
+
     return None
 
 
@@ -376,7 +404,8 @@ def resolve_all(companies: list[dict], log_ref: logging.Logger | None = None) ->
             }
 
         _log.info(
-            f"  -> status={entry['status']} ats={entry.get('ats')} url={entry.get('careers_url', '')[:70]}"
+            f"  -> status={entry['status']} ats={entry.get('ats')} "
+            f"url={entry.get('careers_url', '')[:70]}"
         )
         cache[name] = entry
         results.append(entry)
@@ -395,5 +424,6 @@ if __name__ == "__main__":
     resolved = resolve_all(cos[:5])  # test with first 5
     for r in resolved:
         print(
-            f"{r['company']:30s} | {r['status']:12s} | {r.get('ats', '-'):20s} | {r.get('careers_url', '-')[:60]}"
+            f"{r['company']:30s} | {r['status']:12s} | {r.get('ats', '-'):20s} | "
+            f"{r.get('careers_url', '-')[:60]}"
         )
