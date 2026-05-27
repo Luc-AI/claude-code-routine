@@ -1,8 +1,8 @@
 # Swiss Fintech PM/PO Job Watcher
 
 Monitors career pages of Swiss fintech companies daily and emails a digest
-when new Product Manager / Product Owner roles appear. One email per batch
-of new postings; no email when nothing is new.
+when new Product Manager / Product Owner roles appear.
+One email per batch of new postings; silent when nothing is new.
 
 ---
 
@@ -12,11 +12,11 @@ of new postings; no email when nothing is new.
 2. Discovers each company's careers page via domain probing and web search.
    Results are cached for 30 days in `cache/careers_map.json`.
 3. Fetches job listings using ATS-specific JSON APIs (Workday, Greenhouse,
-   Lever, Personio, SmartRecruiters, Ashby, Teamtailor, Recruitee) or
-   falls back to HTML scraping.
-4. Filters listings through an allowlist/denylist matcher (see MATCHING.md).
+   Lever, Personio, SmartRecruiters, Ashby, Teamtailor, Recruitee, Join)
+   or falls back to HTML scraping.
+4. Filters listings through an allowlist / denylist matcher (see `MATCHING.md`).
 5. Diffs against `state/seen_jobs.json` to find genuinely new postings.
-6. Sends a single digest email via the Gmail API if new roles are found.
+6. Sends a single digest email via Gmail (see Sending modes below).
 
 ---
 
@@ -36,11 +36,25 @@ pip install -r requirements.txt
 
 Copy `companies.xlsx` into the repo root. The routine reads the sheet
 named **"All Companies"** and auto-detects the header row by looking for a
-cell containing the text "Company".
+cell containing the text "Company". No URLs are needed in the sheet --
+the routine discovers each company's careers page automatically.
 
-### 3. Authenticate Gmail (one-time setup)
+### 3. Configure Gmail sending
 
-The routine sends email via the Gmail API using OAuth2.
+Two modes are available:
+
+#### Mode A: Gmail MCP connector (Claude Code sessions)
+
+When no OAuth token is present (the default), `gmail_send.py` writes the
+outgoing email to `state/pending_email.json`. A Claude Code session reads
+that file and sends / drafts the message via the Gmail MCP connector.
+
+No credentials to set up. This mode is active automatically when
+`~/.config/gm_token.json` does not exist.
+
+#### Mode B: OAuth2 -- for standalone cron jobs
+
+Sends directly via the Gmail API. Requires a one-time setup:
 
 **a) Create Google Cloud credentials:**
 
@@ -48,8 +62,8 @@ The routine sends email via the Gmail API using OAuth2.
 2. Enable the **Gmail API** for the project.
 3. Go to "Credentials" -> "Create credentials" -> "OAuth 2.0 Client IDs".
 4. Choose application type: **Desktop app**.
-5. Download the JSON file and save it to `~/.config/gm_credentials.json`.
-   (Or set the `GMAIL_CREDENTIALS_PATH` environment variable to a different path.)
+5. Download the JSON and save it to `~/.config/gm_credentials.json`
+   (or set the `GMAIL_CREDENTIALS_PATH` environment variable to a custom path).
 
 **b) Run the auth flow once:**
 
@@ -59,6 +73,12 @@ python setup_gmail_auth.py
 
 A browser window opens for Google sign-in. After approval, a token is saved
 to `~/.config/gm_token.json`. The cron job refreshes this token automatically.
+
+Force OAuth mode explicitly:
+
+```bash
+GMAIL_SEND_MODE=oauth python run.py
+```
 
 ### 4. First seeding run
 
@@ -83,12 +103,14 @@ python run.py --dry-run
 
 ---
 
-## Scheduling (cron)
+## Scheduling
+
+### Cron job (OAuth mode)
 
 Add the following line to your crontab (`crontab -e`):
 
 ```
-0 7 * * * TZ=Europe/Zurich /path/to/.venv/bin/python /path/to/claude-code-routine/run.py >> /path/to/claude-code-routine/logs/cron.log 2>&1
+0 7 * * * TZ=Europe/Zurich GMAIL_SEND_MODE=oauth /path/to/.venv/bin/python /path/to/claude-code-routine/run.py >> /path/to/claude-code-routine/logs/cron.log 2>&1
 ```
 
 This runs the watcher every day at 07:00 Swiss time.
@@ -96,12 +118,22 @@ This runs the watcher every day at 07:00 Swiss time.
 **Idempotency:** Running the script twice in one day is safe. The second run
 finds all jobs already in state and sends no email.
 
-**Environment variables (optional overrides):**
+### Claude Code scheduled routine (MCP connector mode)
+
+Trigger `python run.py` from a scheduled Claude Code session. After the
+script exits, Claude reads `state/pending_email.json` (if present) and
+sends / drafts the message via the Gmail MCP connector. No OAuth setup needed.
+
+---
+
+## Environment variables
 
 | Variable | Default | Purpose |
 |---|---|---|
+| `GMAIL_SEND_MODE` | auto-detect | `"oauth"` or `"connector"` |
 | `GMAIL_TOKEN_PATH` | `~/.config/gm_token.json` | OAuth token location |
 | `GMAIL_CREDENTIALS_PATH` | `~/.config/gm_credentials.json` | OAuth client secrets |
+| `GMAIL_PENDING_PATH` | `state/pending_email.json` | Connector staging file |
 
 ---
 
@@ -109,23 +141,24 @@ finds all jobs already in state and sends no email.
 
 ```
 claude-code-routine/
-  companies.xlsx          <- you place this here
+  companies.xlsx          <- you place this here (not tracked by git)
   load_companies.py       <- reads the spreadsheet
   resolve_careers.py      <- discovers career pages and ATS type
   fetch_jobs.py           <- fetches listings from each ATS
-  match.py                <- PM/PO title allowlist/denylist matcher
+  match.py                <- PM/PO title allowlist / denylist matcher
   notify.py               <- state diff and email composition
-  gmail_send.py           <- Gmail API send helper
-  setup_gmail_auth.py     <- one-time OAuth setup
+  gmail_send.py           <- Gmail sending helper (connector + OAuth modes)
+  setup_gmail_auth.py     <- one-time OAuth setup (only for OAuth mode)
   run.py                  <- main orchestrator (--dry-run flag here)
   requirements.txt        <- pinned dependencies
   MATCHING.md             <- human-readable matching rules
   cache/
-    careers_map.json      <- resolved career URLs (30-day cache)
+    careers_map.json      <- resolved career URLs (30-day cache, gitignored)
   state/
-    seen_jobs.json        <- previously notified job IDs
+    seen_jobs.json        <- previously notified job IDs (gitignored)
+    pending_email.json    <- staged email for MCP connector (transient)
   logs/
-    run_<timestamp>.log   <- one log file per run
+    run_<timestamp>.log   <- one log file per run (gitignored)
 ```
 
 ---
@@ -135,7 +168,7 @@ claude-code-routine/
 Edit `match.py` -- the patterns are in two clearly commented blocks at the
 top of the file. See `MATCHING.md` for the full current rule set.
 
-Test your changes without sending email:
+Test without sending email:
 
 ```bash
 python match.py "Head of Product DACH" "Product Marketing Manager"

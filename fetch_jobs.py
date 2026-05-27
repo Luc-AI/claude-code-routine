@@ -26,7 +26,6 @@ HEADERS = {
     ),
 }
 TIMEOUT = 20
-_today = date.today().isoformat
 
 
 # -----------------------------------------------------------------------
@@ -294,6 +293,32 @@ def _fetch_recruitee(token: str) -> list[dict]:
         return []
 
 
+def _fetch_join(token: str) -> list[dict]:
+    """
+    Join.com public jobs JSON feed.  Token is the subdomain slug.
+    Endpoint: https://join.com/api/v1/jobs?company=<token>
+    """
+    try:
+        data = _get(
+            "https://join.com/api/v1/jobs",
+            params={"company": token, "per_page": 200},
+        ).json()
+        items = data if isinstance(data, list) else data.get("jobs", data.get("data", []))
+        jobs = []
+        for j in items:
+            jobs.append(
+                {
+                    "title": j.get("title", j.get("name", "")),
+                    "location": j.get("location", j.get("city", "")),
+                    "url": j.get("url", j.get("link", "")),
+                    "ats_id": str(j.get("id", "")),
+                }
+            )
+        return jobs
+    except Exception:
+        return []
+
+
 def _fetch_generic_html(url: str) -> list[dict]:
     """
     Last-resort HTML scraper for plain career pages.
@@ -352,6 +377,7 @@ _ATS_FETCHERS = {
     "ashby": lambda t: _fetch_ashby(t),
     "teamtailor": lambda t: _fetch_teamtailor(t),
     "recruitee": lambda t: _fetch_recruitee(t),
+    "join": lambda t: _fetch_join(t),
 }
 
 

@@ -47,6 +47,7 @@ DENYLIST_PATTERNS: list[tuple[str, str]] = [
     # Student / thesis / internship positions
     (r"\bintern(?:ship)?\b",              "Internship (excluded)"),
     (r"\bpraktikum\b",                    "Praktikum/internship (excluded)"),
+    (r"\bpraktikant\w*\b",               "Praktikant/intern (excluded)"),
     (r"\bwerkstudent\w*\b",              "Werkstudent (excluded)"),
     (r"\bthesis\b|\bmaster\s*thesis\b|\bbachelor\s*thesis\b", "Thesis position (excluded)"),
     (r"\babschlussarbeit\b",              "Abschlussarbeit/thesis (excluded)"),

@@ -31,7 +31,8 @@ pattern would also match.
 | "product analyst" | Analytics role (excluded by default; easy to re-enable) |
 | "product owner assistant" / "assistant product owner" | Support/coordination role |
 | "intern" / "internship" | Junior positions excluded |
-| "praktikum" | German internship |
+| "praktikum" | German internship (Praktikum) |
+| "praktikant" | German intern (Praktikant/Praktikantin) |
 | "werkstudent" | German working-student position |
 | "thesis" / "master thesis" / "bachelor thesis" | Academic positions |
 | "abschlussarbeit" | German thesis position |

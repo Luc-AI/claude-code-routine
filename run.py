@@ -168,6 +168,7 @@ def main() -> None:
         log.info(f"New jobs to report: {len(new_jobs)}")
 
     emailed = False
+    connector_pending = False
     if new_jobs and not is_first_run:
         if args.dry_run:
             preview_digest(new_jobs, unresolved_names, total_checked)
@@ -175,12 +176,18 @@ def main() -> None:
         else:
             try:
                 send_digest(new_jobs, unresolved_names, total_checked)
-                emailed = True
+                # Detect whether connector mode staged a file rather than sent
+                from gmail_send import load_pending, _use_oauth  # noqa: PLC0415
+                if not _use_oauth():
+                    connector_pending = True
+                    emailed = False
+                else:
+                    emailed = True
             except Exception as e:
-                log.error(f"Failed to send digest email: {e}")
+                log.error(f"Failed to send/stage digest email: {e}")
 
     # ------------------------------------------------------------------
-    # Update state (skip on dry-run and first-run seeding intentionally
+    # Update state (skip on dry-run; first-run seeding intentionally
     # writes state so the next real run has a baseline)
     # ------------------------------------------------------------------
     if not args.dry_run:
@@ -197,6 +204,7 @@ def main() -> None:
     seed_label = " [SEEDING]" if is_first_run else ""
     email_status = (
         "yes" if emailed
+        else "staged -> state/pending_email.json" if connector_pending
         else "skipped (dry-run)" if args.dry_run
         else "skipped (first run)" if is_first_run
         else "no (0 new jobs)"
