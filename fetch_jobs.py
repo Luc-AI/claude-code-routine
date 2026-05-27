@@ -10,9 +10,8 @@ wrap individual company fetches in try/except.
 import hashlib
 import logging
 import re
-import time
-from datetime import datetime, date
-from urllib.parse import urljoin, urlparse
+from datetime import date
+from urllib.parse import urljoin
 
 import requests
 from bs4 import BeautifulSoup
@@ -26,7 +25,6 @@ HEADERS = {
     ),
 }
 TIMEOUT = 20
-_today = date.today().isoformat
 
 
 # -----------------------------------------------------------------------
