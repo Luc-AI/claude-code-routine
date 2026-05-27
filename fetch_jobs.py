@@ -26,7 +26,6 @@ HEADERS = {
     ),
 }
 TIMEOUT = 20
-_today = date.today().isoformat
 
 
 # -----------------------------------------------------------------------
@@ -343,6 +342,20 @@ def _fetch_generic_html(url: str) -> list[dict]:
 # Public interface
 # -----------------------------------------------------------------------
 
+def _fetch_join(token: str) -> list[dict]:
+    """
+    join.com public company jobs page. The public API requires auth so we use
+    the canonical careers URL which is HTML-rendered but not JS-gated.
+    Falls back to empty list rather than raising so a join.com company doesn't
+    block the run.
+    """
+    url = f"https://join.com/companies/{token}/jobs"
+    try:
+        return _fetch_generic_html(url)
+    except Exception:
+        return []
+
+
 _ATS_FETCHERS = {
     "greenhouse": lambda t: _fetch_greenhouse(t),
     "lever": lambda t: _fetch_lever(t),
@@ -352,6 +365,7 @@ _ATS_FETCHERS = {
     "ashby": lambda t: _fetch_ashby(t),
     "teamtailor": lambda t: _fetch_teamtailor(t),
     "recruitee": lambda t: _fetch_recruitee(t),
+    "join": lambda t: _fetch_join(t),
 }
 
 
@@ -372,7 +386,9 @@ def fetch_jobs_for_company(resolved: dict) -> list[dict]:
         fetcher = _ATS_FETCHERS.get(ats)
         if fetcher:
             raw = fetcher(token)
-        elif ats == "generic_html" and url:
+        elif ats in ("generic_html", "successfactors") and url:
+            # SuccessFactors has no public JSON API; fall back to HTML scraping
+            # alongside plain generic HTML pages.
             raw = _fetch_generic_html(url)
         else:
             log.warning(f"{company}: unhandled ATS type '{ats}'")

@@ -124,7 +124,7 @@ def _compose_digest(
         lines.append(f"-- {company} --")
         for job in by_company[company]:
             loc = job.get("location") or "Standort unbekannt"
-            lines.append(f"  * {job['title']} | {loc}")
+            lines.append(f"  • {job['title']} · {loc}")
             url = job.get("url", "").strip()
             if url:
                 lines.append(f"    {url}")
@@ -132,13 +132,12 @@ def _compose_digest(
 
     n_unreachable = len(unresolved_companies)
     lines.append(
-        f"Geprueft: {total_checked} Firma(en)  |  "
-        f"Nicht erreichbar: {n_unreachable} (siehe unten)"
+        f"Geprüft: {total_checked} Firmen · {n_unreachable} nicht erreichbar (siehe unten)"
     )
 
     if unresolved_companies:
         lines.append("")
-        lines.append("Nicht pruefbar diesen Run:")
+        lines.append("Nicht prüfbar diesen Run:")
         for name in sorted(unresolved_companies):
             lines.append(f"  - {name}")
 

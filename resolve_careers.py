@@ -52,7 +52,12 @@ ATS_URL_PATTERNS = [
     (r"([\w-]+)\.teamtailor\.com", "teamtailor", 1),
     (r"app\.recruitee\.com/o/([^/?#\s]+)", "recruitee", 1),
     (r"([\w-]+)\.recruitee\.com", "recruitee", 1),
+    (r"join\.com/companies/([^/?#\s]+)", "join", 1),
     (r"([\w-]+)\.join\.com", "join", 1),
+    # SuccessFactors (SAP HCM) -- used by larger Swiss financial institutions.
+    # No clean public JSON API; flag as generic_html so HTML scraping is attempted.
+    (r"([\w-]+)\.successfactors\.(?:com|eu)", "successfactors", 1),
+    (r"performancemanager\d*\.successfactors\.com", "successfactors", 0),
 ]
 
 CAREER_PAGE_PATHS = [
@@ -152,9 +157,13 @@ def _sniff_ats_from_page(url: str) -> tuple[str | None, object, bool]:
 
     soup = BeautifulSoup(resp.text, "lxml")
 
-    # Scan links
-    for tag in soup.find_all(["a", "iframe", "link"], href=True, src=True):
+    # Scan links -- find_all with both href=True and src=True would require
+    # both attributes simultaneously, silently skipping plain <a href> tags.
+    # Iterate all candidates and pick whichever attribute is present.
+    for tag in soup.find_all(["a", "iframe", "link"]):
         href = tag.get("href") or tag.get("src") or ""
+        if not href:
+            continue
         ats, token = detect_ats_from_url(href)
         if ats:
             return ats, token, False
