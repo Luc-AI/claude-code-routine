@@ -10,7 +10,8 @@ lxml==5.3.0
 # Web search (DuckDuckGo, no API key required)
 duckduckgo-search==6.3.7
 
-# Gmail API
+# Gmail API (required for autonomous cron-based sending)
+# Skip these if you use GMAIL_DRAFT_ONLY=1 and dispatch manually.
 google-api-python-client==2.148.0
 google-auth==2.37.0
 google-auth-httplib2==0.2.0

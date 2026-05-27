@@ -124,7 +124,7 @@ def _compose_digest(
         lines.append(f"-- {company} --")
         for job in by_company[company]:
             loc = job.get("location") or "Standort unbekannt"
-            lines.append(f"  * {job['title']} | {loc}")
+            lines.append(f"  • {job['title']} · {loc}")
             url = job.get("url", "").strip()
             if url:
                 lines.append(f"    {url}")

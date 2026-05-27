@@ -11,8 +11,8 @@ import hashlib
 import logging
 import re
 import time
-from datetime import datetime, date
-from urllib.parse import urljoin, urlparse
+from datetime import date
+from urllib.parse import urljoin
 
 import requests
 from bs4 import BeautifulSoup
@@ -26,7 +26,6 @@ HEADERS = {
     ),
 }
 TIMEOUT = 20
-_today = date.today().isoformat
 
 
 # -----------------------------------------------------------------------
@@ -111,13 +110,45 @@ def _fetch_lever(token: str) -> list[dict]:
 
 
 def _fetch_personio(token: str) -> list[dict]:
-    """Try JSON endpoint first, then XML, then .com variant."""
+    """Try the Personio public job board API in multiple formats."""
     bases = [
         f"https://{token}.jobs.personio.de",
         f"https://{token}.jobs.personio.com",
     ]
     for base in bases:
-        # Try JSON
+        # Try the v1 positions endpoint (modern Personio)
+        for path in [
+            "/en/api/v1/positions",
+            "/de/api/v1/positions",
+            "/api/v1/positions",
+        ]:
+            try:
+                resp = requests.get(base + path, headers=HEADERS, timeout=TIMEOUT)
+                if resp.status_code == 200:
+                    payload = resp.json()
+                    items = payload if isinstance(payload, list) else payload.get("positions", [])
+                    jobs = []
+                    for j in items:
+                        office = j.get("office") or {}
+                        if isinstance(office, dict):
+                            loc = office.get("name", "")
+                        else:
+                            loc = str(office)
+                        jid = str(j.get("id", ""))
+                        jobs.append(
+                            {
+                                "title": j.get("name", j.get("title", "")),
+                                "location": loc,
+                                "url": f"{base}/job/{jid}",
+                                "ats_id": jid,
+                            }
+                        )
+                    if jobs:
+                        return jobs
+            except Exception:
+                pass
+
+        # Try the older search.json endpoint
         for path in ["/search.json?language=en", "/search.json"]:
             try:
                 resp = requests.get(base + path, headers=HEADERS, timeout=TIMEOUT)
@@ -126,17 +157,18 @@ def _fetch_personio(token: str) -> list[dict]:
                     items = payload if isinstance(payload, list) else payload.get("positions", payload.get("jobs", []))
                     jobs = []
                     for j in items:
-                        office = j.get("office", {})
+                        office = j.get("office") or {}
                         if isinstance(office, dict):
                             loc = office.get("name", "")
                         else:
                             loc = str(office)
+                        jid = str(j.get("id", ""))
                         jobs.append(
                             {
                                 "title": j.get("name", j.get("title", "")),
                                 "location": loc,
-                                "url": f"{base}/job/{j.get('id', '')}",
-                                "ats_id": str(j.get("id", "")),
+                                "url": f"{base}/job/{jid}",
+                                "ats_id": jid,
                             }
                         )
                     if jobs:
@@ -172,58 +204,83 @@ def _fetch_personio(token: str) -> list[dict]:
 
 
 def _fetch_smartrecruiters(token: str) -> list[dict]:
-    data = _get(
-        f"https://api.smartrecruiters.com/v1/companies/{token}/postings?limit=100"
-    ).json()
-    jobs = []
-    for j in data.get("content", []):
-        loc = j.get("location") or {}
-        city = loc.get("city", "")
-        country = loc.get("country", "")
-        location = ", ".join(filter(None, [city, country]))
-        jobs.append(
-            {
-                "title": j.get("name", ""),
-                "location": location,
-                "url": j.get("ref", ""),
-                "ats_id": str(j.get("id", "")),
-            }
-        )
-    return jobs
+    """Fetch all pages from SmartRecruiters (100 per page)."""
+    all_jobs: list[dict] = []
+    offset = 0
+    limit = 100
+    while True:
+        data = _get(
+            f"https://api.smartrecruiters.com/v1/companies/{token}/postings"
+            f"?limit={limit}&offset={offset}"
+        ).json()
+        content = data.get("content", [])
+        for j in content:
+            loc = j.get("location") or {}
+            city = loc.get("city", "")
+            country = loc.get("country", "")
+            location = ", ".join(filter(None, [city, country]))
+            all_jobs.append(
+                {
+                    "title": j.get("name", ""),
+                    "location": location,
+                    "url": j.get("ref", ""),
+                    "ats_id": str(j.get("id", "")),
+                }
+            )
+        total = data.get("totalFound", len(content))
+        offset += limit
+        if offset >= total or not content:
+            break
+        time.sleep(0.5)
+    return all_jobs
 
 
 def _fetch_workday(token: dict) -> list[dict]:
+    """Fetch all pages from Workday CXS API (100 per request)."""
     tenant = token.get("tenant", "")
     dc = token.get("dc", "wd3")
     site = token.get("site", "")
 
-    # The Workday CXS API endpoint
     api_url = f"https://{tenant}.{dc}.myworkdayjobs.com/wday/cxs/{tenant}/{site}/jobs"
-
-    payload = {"limit": 100, "offset": 0, "searchText": ""}
-    resp = requests.post(
-        api_url,
-        json=payload,
-        headers={**HEADERS, "Content-Type": "application/json"},
-        timeout=TIMEOUT,
-    )
-    resp.raise_for_status()
-
     base_url = f"https://{tenant}.{dc}.myworkdayjobs.com"
-    jobs = []
-    for j in resp.json().get("jobPostings", []):
-        path = j.get("externalPath", "")
-        bullet = j.get("bulletFields", [])
-        ats_id = bullet[0] if bullet else path.split("/")[-1]
-        jobs.append(
-            {
-                "title": j.get("title", ""),
-                "location": j.get("locationsText", ""),
-                "url": base_url + path if path else base_url,
-                "ats_id": ats_id,
-            }
+
+    all_jobs: list[dict] = []
+    offset = 0
+    limit = 100
+
+    while True:
+        payload = {"limit": limit, "offset": offset, "searchText": ""}
+        resp = requests.post(
+            api_url,
+            json=payload,
+            headers={**HEADERS, "Content-Type": "application/json"},
+            timeout=TIMEOUT,
         )
-    return jobs
+        resp.raise_for_status()
+        data = resp.json()
+
+        postings = data.get("jobPostings", [])
+        for j in postings:
+            path = j.get("externalPath", "")
+            # Workday's bulletFields[0] is typically the requisition ID
+            bullet = j.get("bulletFields", [])
+            ats_id = bullet[0] if bullet else path.split("/")[-1]
+            all_jobs.append(
+                {
+                    "title": j.get("title", ""),
+                    "location": j.get("locationsText", ""),
+                    "url": base_url + path if path else base_url,
+                    "ats_id": ats_id,
+                }
+            )
+
+        total = data.get("total", len(postings))
+        offset += limit
+        if offset >= total or not postings:
+            break
+        time.sleep(0.5)
+
+    return all_jobs
 
 
 def _fetch_ashby(token: str) -> list[dict]:
@@ -245,11 +302,10 @@ def _fetch_ashby(token: str) -> list[dict]:
 
 def _fetch_teamtailor(token: str) -> list[dict]:
     """
-    Teamtailor's public job feed. Works on <company>.teamtailor.com subdomains.
+    Teamtailor public job feed. Works on <company>.teamtailor.com subdomains.
     Some companies use custom domains; those fall through to generic HTML.
     """
     base = f"https://{token}.teamtailor.com" if not token.startswith("http") else token
-    # Teamtailor exposes jobs.json on their CDN-backed pages
     try:
         resp = requests.get(
             f"{base}/jobs.json",
@@ -294,10 +350,65 @@ def _fetch_recruitee(token: str) -> list[dict]:
         return []
 
 
+def _fetch_join(token: str) -> list[dict]:
+    """
+    Join.com public API. The token is the subdomain (company slug).
+    Endpoint: https://api.join.com/v1/companies/<slug>/jobs
+    Falls back to scraping if API returns nothing.
+    """
+    try:
+        # Join.com does not have a fully public JSON API; try the jobs page as JSON
+        base = f"https://{token}.join.com"
+        resp = requests.get(
+            f"{base}/jobs",
+            headers={**HEADERS, "Accept": "application/json"},
+            timeout=TIMEOUT,
+        )
+        if resp.status_code == 200:
+            try:
+                data = resp.json()
+                jobs = []
+                items = data if isinstance(data, list) else data.get("jobs", data.get("data", []))
+                for j in items:
+                    jobs.append(
+                        {
+                            "title": j.get("title", j.get("name", "")),
+                            "location": j.get("location", j.get("city", "")),
+                            "url": j.get("url", j.get("link", f"{base}/jobs")),
+                            "ats_id": str(j.get("id", "")),
+                        }
+                    )
+                if jobs:
+                    return jobs
+            except Exception:
+                pass
+            # Fall back to HTML scraping if JSON didn't work
+            return _fetch_generic_html(f"{base}/jobs")
+    except Exception:
+        pass
+    return []
+
+
+def _fetch_successfactors(token: str) -> list[dict]:
+    """
+    SAP SuccessFactors: try the public OData jobs endpoint.
+    Token is typically the company code (companyID).
+    """
+    try:
+        url = (
+            f"https://careersns.successfactors.com/career?company={token}"
+            f"&career_ns=job_listing&navBarLevel=JOB_SEARCH"
+        )
+        # SuccessFactors does not have a public JSON API; fall back to HTML
+        return _fetch_generic_html(url)
+    except Exception:
+        return []
+
+
 def _fetch_generic_html(url: str) -> list[dict]:
     """
     Last-resort HTML scraper for plain career pages.
-    Flags a ValueError if the page looks JS-rendered (nearly empty body).
+    Raises ValueError if the page looks JS-rendered (nearly empty body).
     """
     resp = _get(url)
     soup = BeautifulSoup(resp.text, "lxml")
@@ -319,7 +430,10 @@ def _fetch_generic_html(url: str) -> list[dict]:
     for el in containers:
         link = el.find("a", href=True)
         # Try heading then link text as title
-        title_el = el.find(re.compile(r"h[1-6]|strong"), class_=re.compile(r"title|name|role|position", re.I))
+        title_el = el.find(
+            re.compile(r"h[1-6]|strong"),
+            class_=re.compile(r"title|name|role|position", re.I)
+        )
         if not title_el:
             title_el = el.find(re.compile(r"h[1-6]"))
         if not title_el and link:
@@ -344,14 +458,16 @@ def _fetch_generic_html(url: str) -> list[dict]:
 # -----------------------------------------------------------------------
 
 _ATS_FETCHERS = {
-    "greenhouse": lambda t: _fetch_greenhouse(t),
-    "lever": lambda t: _fetch_lever(t),
-    "personio": lambda t: _fetch_personio(t),
+    "greenhouse":      lambda t: _fetch_greenhouse(t),
+    "lever":           lambda t: _fetch_lever(t),
+    "personio":        lambda t: _fetch_personio(t),
     "smartrecruiters": lambda t: _fetch_smartrecruiters(t),
-    "workday": lambda t: _fetch_workday(t),
-    "ashby": lambda t: _fetch_ashby(t),
-    "teamtailor": lambda t: _fetch_teamtailor(t),
-    "recruitee": lambda t: _fetch_recruitee(t),
+    "workday":         lambda t: _fetch_workday(t),
+    "ashby":           lambda t: _fetch_ashby(t),
+    "teamtailor":      lambda t: _fetch_teamtailor(t),
+    "recruitee":       lambda t: _fetch_recruitee(t),
+    "join":            lambda t: _fetch_join(t),
+    "successfactors":  lambda t: _fetch_successfactors(t),
 }
 
 

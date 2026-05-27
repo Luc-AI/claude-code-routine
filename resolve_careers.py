@@ -7,7 +7,7 @@ Resolution order per company:
   2. Direct URL probing on guessed domains (fast, no search quota used)
   3. DuckDuckGo web search as fallback
   4. ATS detection from URL pattern
-  5. ATS detection by sniffing page source links / iframes
+  5. ATS detection by sniffing page source links / iframes / embedded JS
   6. Flag as 'js_rendered' if page body is nearly empty
   7. Fall back to generic HTML scraping if no ATS detected
 """
@@ -43,16 +43,23 @@ HEADERS = {
 # Workday is handled separately due to multi-group token.
 # -----------------------------------------------------------------------
 ATS_URL_PATTERNS = [
-    (r"boards\.greenhouse\.io/([^/?#\s]+)", "greenhouse", 1),
-    (r"job-boards\.greenhouse\.io/([^/?#\s]+)", "greenhouse", 1),
-    (r"jobs\.lever\.co/([^/?#\s]+)", "lever", 1),
-    (r"([\w-]+)\.jobs\.personio\.(?:de|com)", "personio", 1),
-    (r"careers\.smartrecruiters\.com/([^/?#\s]+)", "smartrecruiters", 1),
-    (r"jobs\.ashbyhq\.com/([^/?#\s]+)", "ashby", 1),
-    (r"([\w-]+)\.teamtailor\.com", "teamtailor", 1),
-    (r"app\.recruitee\.com/o/([^/?#\s]+)", "recruitee", 1),
-    (r"([\w-]+)\.recruitee\.com", "recruitee", 1),
-    (r"([\w-]+)\.join\.com", "join", 1),
+    (r"boards\.greenhouse\.io/([^/?#\s]+)",           "greenhouse",      1),
+    (r"job-boards\.greenhouse\.io/([^/?#\s]+)",        "greenhouse",      1),
+    (r"jobs\.lever\.co/([^/?#\s]+)",                   "lever",           1),
+    (r"([\w-]+)\.jobs\.personio\.(?:de|com)",          "personio",        1),
+    (r"careers\.smartrecruiters\.com/([^/?#\s]+)",     "smartrecruiters", 1),
+    (r"jobs\.ashbyhq\.com/([^/?#\s]+)",                "ashby",           1),
+    (r"([\w-]+)\.teamtailor\.com",                     "teamtailor",      1),
+    (r"app\.recruitee\.com/o/([^/?#\s]+)",             "recruitee",       1),
+    (r"([\w-]+)\.recruitee\.com",                      "recruitee",       1),
+    (r"([\w-]+)\.join\.com",                           "join",            1),
+    # SuccessFactors: <tenant>.jobs2web.com or <tenant>.successfactors.com
+    (r"([\w-]+)\.jobs2web\.com",                       "successfactors",  1),
+    (r"careers(?:ns)?\.successfactors(?:eu)?\.com/career\?company=([\w]+)", "successfactors", 1),
+    # Softgarden
+    (r"([\w-]+)\.softgarden\.io",                      "softgarden",      1),
+    # Jobvite
+    (r"jobs\.jobvite\.com/([\w-]+)",                   "jobvite",         1),
 ]
 
 CAREER_PAGE_PATHS = [
@@ -69,6 +76,8 @@ CAREER_PAGE_PATHS = [
     "/open-positions",
     "/about/careers",
     "/company/careers",
+    "/join-us",
+    "/join",
 ]
 
 AGGREGATOR_DOMAINS = {
@@ -140,8 +149,12 @@ def detect_ats_from_url(url: str) -> tuple[str | None, object]:
 
 def _sniff_ats_from_page(url: str) -> tuple[str | None, object, bool]:
     """
-    Fetch the page and scan links/iframes for known ATS domains.
+    Fetch the page and scan links/iframes/scripts for known ATS patterns.
     Returns (ats_name, token, is_js_rendered).
+
+    Bug note: we deliberately search href and src attributes separately to
+    avoid requiring both on the same element (a common mistake with BeautifulSoup
+    keyword filters).
     """
     try:
         resp = requests.get(url, headers=HEADERS, timeout=REQUEST_TIMEOUT)
@@ -152,27 +165,42 @@ def _sniff_ats_from_page(url: str) -> tuple[str | None, object, bool]:
 
     soup = BeautifulSoup(resp.text, "lxml")
 
-    # Scan links
-    for tag in soup.find_all(["a", "iframe", "link"], href=True, src=True):
-        href = tag.get("href") or tag.get("src") or ""
+    # --- Scan href-bearing tags (a, link) ---
+    for tag in soup.find_all(["a", "link"], href=True):
+        href = tag.get("href", "")
         ats, token = detect_ats_from_url(href)
         if ats:
             return ats, token, False
 
-    # Also scan all text for ATS domain mentions (some pages embed them in JS)
-    for pattern, ats, group in ATS_URL_PATTERNS:
+    # --- Scan src-bearing tags (iframe, script) ---
+    for tag in soup.find_all(["iframe", "script"], src=True):
+        src = tag.get("src", "")
+        ats, token = detect_ats_from_url(src)
+        if ats:
+            return ats, token, False
+
+    # --- Scan raw page source text for ATS URL patterns ---
+    # Build a composite URL for detect_ats_from_url so the full pattern match works.
+    for pattern, ats, _group in ATS_URL_PATTERNS:
         m = re.search(pattern, resp.text, re.I)
-        if m and ats:
-            ats2, token2 = detect_ats_from_url(m.group(0))
+        if m:
+            # reconstruct a minimal URL containing the matched segment so the
+            # URL-level detector can re-parse it cleanly
+            ats2, token2 = detect_ats_from_url("https://" + m.group(0).lstrip("/"))
             if ats2:
                 return ats2, token2, False
 
-    # Workday in page text
+    # Workday in page text (more permissive pattern)
     m = re.search(
-        r"([\w-]+)\.(wd\d*|myworkday)\.myworkdayjobs\.com/([^/?#\s\"']+)", resp.text, re.I
+        r"([\w-]+)\.(wd\d*|myworkday)\.myworkdayjobs\.com/([^/?#\s\"']+)",
+        resp.text, re.I
     )
     if m:
-        return "workday", {"tenant": m.group(1), "dc": m.group(2), "site": m.group(3).rstrip("/")}, False
+        return "workday", {
+            "tenant": m.group(1),
+            "dc": m.group(2),
+            "site": m.group(3).rstrip("/"),
+        }, False
 
     # Detect JS-rendered shell (very little visible text)
     visible_text = soup.get_text(separator=" ", strip=True)
@@ -190,8 +218,8 @@ def _slug(company: str) -> str:
 
 
 def _candidate_domains(company: str) -> list[str]:
+    """Generate plausible domain guesses for a company name."""
     slug = _slug(company)
-    # Words that are commonly part of Swiss fintech brand names but not domains
     tld_variants = [
         f"https://www.{slug}.com",
         f"https://{slug}.com",
@@ -200,11 +228,20 @@ def _candidate_domains(company: str) -> list[str]:
         f"https://www.{slug}.io",
         f"https://{slug}.io",
     ]
-    # Handle multi-word names: "Neon Bank" -> try "neonbank", "neon"
-    if " " in company:
-        first_word = _slug(company.split()[0])
+    # Multi-word names: "Neon Bank" -> try "neon", "neonbank"
+    words = company.split()
+    if len(words) > 1:
+        first_word = _slug(words[0])
         for tld in [".com", ".ch", ".io"]:
-            tld_variants.append(f"https://{first_word}{tld}")
+            candidate = f"https://{first_word}{tld}"
+            if candidate not in tld_variants:
+                tld_variants.append(candidate)
+        # All words concatenated without separator
+        all_words_slug = _slug(" ".join(words[:2]))
+        for tld in [".com", ".ch", ".io"]:
+            candidate = f"https://{all_words_slug}{tld}"
+            if candidate not in tld_variants:
+                tld_variants.append(candidate)
     return tld_variants
 
 
@@ -218,7 +255,17 @@ def _probe_domain_for_careers(company: str) -> str | None:
                     url, headers=HEADERS, timeout=8, allow_redirects=True
                 )
                 if resp.status_code == 200:
-                    return resp.url
+                    # Verify we got a real page and not a catch-all redirect
+                    final_url = resp.url
+                    if any(kw in final_url.lower() for kw in [
+                        "career", "job", "stell", "lever", "greenhouse",
+                        "workday", "personio", "ashby", "teamtailor", "recruitee",
+                        "smartrecruit",
+                    ]):
+                        return final_url
+                    # Accept plain /careers or /jobs without keyword in final URL
+                    if path.strip("/") in final_url.lower():
+                        return final_url
             except requests.RequestException:
                 continue
     return None
@@ -233,7 +280,8 @@ def _search_for_careers(company: str) -> str | None:
         return None
 
     queries = [
-        f'"{company}" careers jobs Switzerland',
+        f'"{company}" careers jobs Switzerland site:greenhouse.io OR site:lever.co OR site:personio.de OR site:ashbyhq.com OR site:workday.com',
+        f'"{company}" careers Switzerland',
         f'"{company}" offene Stellen Schweiz',
     ]
 
@@ -255,7 +303,7 @@ def _search_for_careers(company: str) -> str | None:
                         for kw in [
                             "career", "job", "stell", "lever.co", "greenhouse.io",
                             "workday", "personio", "smartrecruiters", "ashbyhq",
-                            "teamtailor", "recruitee",
+                            "teamtailor", "recruitee", "join.com",
                         ]
                     ):
                         return url
@@ -376,7 +424,8 @@ def resolve_all(companies: list[dict], log_ref: logging.Logger | None = None) ->
             }
 
         _log.info(
-            f"  -> status={entry['status']} ats={entry.get('ats')} url={entry.get('careers_url', '')[:70]}"
+            f"  -> status={entry['status']} ats={entry.get('ats')} "
+            f"url={str(entry.get('careers_url', ''))[:70]}"
         )
         cache[name] = entry
         results.append(entry)
@@ -395,5 +444,6 @@ if __name__ == "__main__":
     resolved = resolve_all(cos[:5])  # test with first 5
     for r in resolved:
         print(
-            f"{r['company']:30s} | {r['status']:12s} | {r.get('ats', '-'):20s} | {r.get('careers_url', '-')[:60]}"
+            f"{r['company']:30s} | {r['status']:12s} | "
+            f"{r.get('ats', '-'):20s} | {str(r.get('careers_url', '-'))[:60]}"
         )
