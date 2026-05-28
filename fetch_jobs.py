@@ -11,7 +11,7 @@ import hashlib
 import logging
 import re
 import time
-from datetime import datetime, date
+from datetime import date
 from urllib.parse import urljoin, urlparse
 
 import requests
@@ -26,7 +26,6 @@ HEADERS = {
     ),
 }
 TIMEOUT = 20
-_today = date.today().isoformat
 
 
 # -----------------------------------------------------------------------

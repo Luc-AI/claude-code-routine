@@ -152,9 +152,11 @@ def _sniff_ats_from_page(url: str) -> tuple[str | None, object, bool]:
 
     soup = BeautifulSoup(resp.text, "lxml")
 
-    # Scan links
-    for tag in soup.find_all(["a", "iframe", "link"], href=True, src=True):
+    # Scan links -- check each tag individually; href and src are on different tag types
+    for tag in soup.find_all(["a", "iframe", "link"]):
         href = tag.get("href") or tag.get("src") or ""
+        if not href:
+            continue
         ats, token = detect_ats_from_url(href)
         if ats:
             return ats, token, False
@@ -191,21 +193,31 @@ def _slug(company: str) -> str:
 
 def _candidate_domains(company: str) -> list[str]:
     slug = _slug(company)
-    # Words that are commonly part of Swiss fintech brand names but not domains
-    tld_variants = [
-        f"https://www.{slug}.com",
-        f"https://{slug}.com",
-        f"https://www.{slug}.ch",
-        f"https://{slug}.ch",
-        f"https://www.{slug}.io",
-        f"https://{slug}.io",
-    ]
-    # Handle multi-word names: "Neon Bank" -> try "neonbank", "neon"
-    if " " in company:
-        first_word = _slug(company.split()[0])
+    words = re.sub(r"[^a-z0-9\s]", "", company.lower()).split()
+    hyphen = "-".join(words)
+
+    seen: set[str] = set()
+    variants: list[str] = []
+
+    def add(url: str) -> None:
+        if url not in seen:
+            seen.add(url)
+            variants.append(url)
+
+    for tld in [".com", ".ch", ".io"]:
+        add(f"https://www.{slug}{tld}")
+        add(f"https://{slug}{tld}")
+        if hyphen != slug:
+            add(f"https://www.{hyphen}{tld}")
+            add(f"https://{hyphen}{tld}")
+
+    # Single first word: "Neon Bank" -> neon.com / neon.ch
+    if len(words) > 1:
+        first = words[0]
         for tld in [".com", ".ch", ".io"]:
-            tld_variants.append(f"https://{first_word}{tld}")
-    return tld_variants
+            add(f"https://{first}{tld}")
+
+    return variants
 
 
 def _probe_domain_for_careers(company: str) -> str | None:
