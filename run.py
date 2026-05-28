@@ -167,7 +167,12 @@ def main() -> None:
     else:
         log.info(f"New jobs to report: {len(new_jobs)}")
 
+    import json as _json
+    from gmail_send import PENDING_PATH, SEND_MODE as _GMAIL_MODE
+
     emailed = False
+    pending_email_path = None
+
     if new_jobs and not is_first_run:
         if args.dry_run:
             preview_digest(new_jobs, unresolved_names, total_checked)
@@ -176,6 +181,8 @@ def main() -> None:
             try:
                 send_digest(new_jobs, unresolved_names, total_checked)
                 emailed = True
+                if _GMAIL_MODE != "oauth" and os.path.exists(PENDING_PATH):
+                    pending_email_path = PENDING_PATH
             except Exception as e:
                 log.error(f"Failed to send digest email: {e}")
 
@@ -195,12 +202,16 @@ def main() -> None:
     # ------------------------------------------------------------------
     dry_label = " [DRY-RUN]" if args.dry_run else ""
     seed_label = " [SEEDING]" if is_first_run else ""
-    email_status = (
-        "yes" if emailed
-        else "skipped (dry-run)" if args.dry_run
-        else "skipped (first run)" if is_first_run
-        else "no (0 new jobs)"
-    )
+    if pending_email_path:
+        email_status = f"pending -> {pending_email_path} (Gmail MCP draft)"
+    elif emailed:
+        email_status = "sent (OAuth)"
+    elif args.dry_run:
+        email_status = "skipped (dry-run)"
+    elif is_first_run:
+        email_status = "skipped (first run)"
+    else:
+        email_status = "no (0 new jobs)"
 
     summary = [
         "",
@@ -219,6 +230,20 @@ def main() -> None:
     ]
     print("\n".join(summary))
     log.info("Run complete.")
+
+    # If an email is queued for MCP delivery, print it in full so the
+    # Claude Code session agent can call mcp__Gmail__create_draft inline.
+    if pending_email_path and os.path.exists(pending_email_path):
+        with open(pending_email_path) as _f:
+            _p = _json.load(_f)
+        print()
+        print("=" * 62)
+        print("GMAIL_DRAFT_PENDING -- deliver via mcp__Gmail__create_draft")
+        print(f"  to:      {_p['to']}")
+        print(f"  subject: {_p['subject']}")
+        print("-" * 62)
+        print(_p["body"])
+        print("=" * 62)
 
 
 if __name__ == "__main__":
