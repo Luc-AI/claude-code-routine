@@ -27,6 +27,7 @@ log = logging.getLogger(__name__)
 
 CACHE_PATH = "cache/careers_map.json"
 CACHE_TTL_DAYS = 30
+CACHE_TTL_DAYS_FAILED = 7  # retry unresolved/error entries after this many days
 REQUEST_TIMEOUT = 15
 
 HEADERS = {
@@ -96,13 +97,13 @@ def _save_cache(cache: dict) -> None:
         json.dump(cache, f, indent=2, default=str)
 
 
-def _is_stale(entry: dict) -> bool:
+def _is_stale(entry: dict, ttl_days: int = CACHE_TTL_DAYS) -> bool:
     ts = entry.get("resolved_at")
     if not ts:
         return True
     try:
         resolved_at = datetime.fromisoformat(ts)
-        return datetime.utcnow() - resolved_at > timedelta(days=CACHE_TTL_DAYS)
+        return datetime.utcnow() - resolved_at > timedelta(days=ttl_days)
     except ValueError:
         return True
 
@@ -152,9 +153,11 @@ def _sniff_ats_from_page(url: str) -> tuple[str | None, object, bool]:
 
     soup = BeautifulSoup(resp.text, "lxml")
 
-    # Scan links
-    for tag in soup.find_all(["a", "iframe", "link"], href=True, src=True):
+    # Scan links -- check href OR src (not both required)
+    for tag in soup.find_all(["a", "iframe", "link"]):
         href = tag.get("href") or tag.get("src") or ""
+        if not href:
+            continue
         ats, token = detect_ats_from_url(href)
         if ats:
             return ats, token, False
@@ -351,10 +354,11 @@ def resolve_all(companies: list[dict], log_ref: logging.Logger | None = None) ->
         name = company_info["company"]
         cached = cache.get(name)
 
+        is_failed = cached.get("status") in ("unresolved", "error") if cached else False
+        ttl = CACHE_TTL_DAYS_FAILED if is_failed else CACHE_TTL_DAYS
         if (
             cached
-            and not _is_stale(cached)
-            and cached.get("status") not in ("unresolved", "error")
+            and not _is_stale(cached, ttl_days=ttl)
         ):
             _log.debug(f"Cache hit: {name} -> {cached.get('ats', '?')}")
             results.append(cached)

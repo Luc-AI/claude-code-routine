@@ -26,7 +26,6 @@ HEADERS = {
     ),
 }
 TIMEOUT = 20
-_today = date.today().isoformat
 
 
 # -----------------------------------------------------------------------
@@ -197,32 +196,39 @@ def _fetch_workday(token: dict) -> list[dict]:
     dc = token.get("dc", "wd3")
     site = token.get("site", "")
 
-    # The Workday CXS API endpoint
     api_url = f"https://{tenant}.{dc}.myworkdayjobs.com/wday/cxs/{tenant}/{site}/jobs"
-
-    payload = {"limit": 100, "offset": 0, "searchText": ""}
-    resp = requests.post(
-        api_url,
-        json=payload,
-        headers={**HEADERS, "Content-Type": "application/json"},
-        timeout=TIMEOUT,
-    )
-    resp.raise_for_status()
-
     base_url = f"https://{tenant}.{dc}.myworkdayjobs.com"
     jobs = []
-    for j in resp.json().get("jobPostings", []):
-        path = j.get("externalPath", "")
-        bullet = j.get("bulletFields", [])
-        ats_id = bullet[0] if bullet else path.split("/")[-1]
-        jobs.append(
-            {
-                "title": j.get("title", ""),
-                "location": j.get("locationsText", ""),
-                "url": base_url + path if path else base_url,
-                "ats_id": ats_id,
-            }
+    offset = 0
+    page_size = 100
+
+    while True:
+        payload = {"limit": page_size, "offset": offset, "searchText": ""}
+        resp = requests.post(
+            api_url,
+            json=payload,
+            headers={**HEADERS, "Content-Type": "application/json"},
+            timeout=TIMEOUT,
         )
+        resp.raise_for_status()
+        data = resp.json()
+        postings = data.get("jobPostings", [])
+        for j in postings:
+            path = j.get("externalPath", "")
+            bullet = j.get("bulletFields", [])
+            ats_id = bullet[0] if bullet else path.split("/")[-1]
+            jobs.append(
+                {
+                    "title": j.get("title", ""),
+                    "location": j.get("locationsText", ""),
+                    "url": base_url + path if path else base_url,
+                    "ats_id": ats_id,
+                }
+            )
+        if len(postings) < page_size:
+            break
+        offset += page_size
+
     return jobs
 
 
@@ -294,6 +300,32 @@ def _fetch_recruitee(token: str) -> list[dict]:
         return []
 
 
+def _fetch_join(token: str) -> list[dict]:
+    """Join.com public jobs feed via their v1 API."""
+    try:
+        resp = requests.get(
+            f"https://api.join.com/v1/jobs?companySlug={token}&limit=200",
+            headers=HEADERS,
+            timeout=TIMEOUT,
+        )
+        if resp.status_code != 200:
+            return []
+        data = resp.json()
+        jobs = []
+        for j in data.get("data", data if isinstance(data, list) else []):
+            jobs.append(
+                {
+                    "title": j.get("title", j.get("name", "")),
+                    "location": j.get("location", j.get("city", "")),
+                    "url": j.get("url", j.get("applicationUrl", "")),
+                    "ats_id": str(j.get("id", "")),
+                }
+            )
+        return jobs
+    except Exception:
+        return []
+
+
 def _fetch_generic_html(url: str) -> list[dict]:
     """
     Last-resort HTML scraper for plain career pages.
@@ -352,6 +384,7 @@ _ATS_FETCHERS = {
     "ashby": lambda t: _fetch_ashby(t),
     "teamtailor": lambda t: _fetch_teamtailor(t),
     "recruitee": lambda t: _fetch_recruitee(t),
+    "join": lambda t: _fetch_join(t),
 }
 
 
