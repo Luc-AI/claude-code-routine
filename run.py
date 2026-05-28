@@ -180,7 +180,7 @@ def main() -> None:
                 log.error(f"Failed to send digest email: {e}")
 
     # ------------------------------------------------------------------
-    # Update state (skip on dry-run and first-run seeding intentionally
+    # Update state (skip on dry-run; first-run seeding intentionally
     # writes state so the next real run has a baseline)
     # ------------------------------------------------------------------
     if not args.dry_run:
@@ -191,16 +191,31 @@ def main() -> None:
         log.info("[DRY-RUN] State not written.")
 
     # ------------------------------------------------------------------
+    # Check for pending email (MCP connector path)
+    # ------------------------------------------------------------------
+    pending_email_path = "state/pending_email.json"
+    pending_email_exists = os.path.exists(pending_email_path)
+    if pending_email_exists and not args.dry_run:
+        log.info(
+            f"Pending email written to {pending_email_path}. "
+            "If running via Claude Code, the session will forward it via the Gmail MCP connector."
+        )
+
+    # ------------------------------------------------------------------
     # Human-readable summary (stdout + log)
     # ------------------------------------------------------------------
     dry_label = " [DRY-RUN]" if args.dry_run else ""
     seed_label = " [SEEDING]" if is_first_run else ""
-    email_status = (
-        "yes" if emailed
-        else "skipped (dry-run)" if args.dry_run
-        else "skipped (first run)" if is_first_run
-        else "no (0 new jobs)"
-    )
+    if emailed:
+        email_status = "yes (OAuth2)"
+    elif pending_email_exists and not args.dry_run and not is_first_run:
+        email_status = "queued -> state/pending_email.json (Gmail MCP connector)"
+    elif args.dry_run:
+        email_status = "skipped (dry-run)"
+    elif is_first_run:
+        email_status = "skipped (first run / seeding)"
+    else:
+        email_status = "no (0 new jobs)"
 
     summary = [
         "",
@@ -213,7 +228,7 @@ def main() -> None:
         f"  Total postings:        {len(all_jobs)}",
         f"  PM/PO matches:         {len(matched_jobs)}",
         f"  New (not seen before): {len(new_jobs)}",
-        f"  Email sent:            {email_status}",
+        f"  Email:                 {email_status}",
         f"  Log:                   {log_path}",
         "=" * 62,
     ]
