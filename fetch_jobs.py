@@ -26,7 +26,6 @@ HEADERS = {
     ),
 }
 TIMEOUT = 20
-_today = date.today().isoformat
 
 
 # -----------------------------------------------------------------------
@@ -275,6 +274,33 @@ def _fetch_teamtailor(token: str) -> list[dict]:
     return []
 
 
+def _fetch_join(token: str) -> list[dict]:
+    """
+    join.com public job feed. Subdomains follow <company>.join.com;
+    the API path is /api/jobs (JSON array).
+    """
+    base = f"https://{token}.join.com" if not token.startswith("http") else token
+    try:
+        resp = requests.get(f"{base}/api/jobs", headers=HEADERS, timeout=TIMEOUT)
+        if resp.status_code == 200:
+            data = resp.json()
+            jobs = []
+            items = data if isinstance(data, list) else data.get("jobs", [])
+            for j in items:
+                jobs.append(
+                    {
+                        "title": j.get("title", ""),
+                        "location": j.get("location", ""),
+                        "url": j.get("url", j.get("applyUrl", "")),
+                        "ats_id": str(j.get("id", "")),
+                    }
+                )
+            return jobs
+    except Exception:
+        pass
+    return []
+
+
 def _fetch_recruitee(token: str) -> list[dict]:
     try:
         base = f"https://{token}.recruitee.com" if not token.startswith("http") else token
@@ -344,14 +370,15 @@ def _fetch_generic_html(url: str) -> list[dict]:
 # -----------------------------------------------------------------------
 
 _ATS_FETCHERS = {
-    "greenhouse": lambda t: _fetch_greenhouse(t),
-    "lever": lambda t: _fetch_lever(t),
-    "personio": lambda t: _fetch_personio(t),
-    "smartrecruiters": lambda t: _fetch_smartrecruiters(t),
-    "workday": lambda t: _fetch_workday(t),
-    "ashby": lambda t: _fetch_ashby(t),
-    "teamtailor": lambda t: _fetch_teamtailor(t),
-    "recruitee": lambda t: _fetch_recruitee(t),
+    "greenhouse": _fetch_greenhouse,
+    "lever": _fetch_lever,
+    "personio": _fetch_personio,
+    "smartrecruiters": _fetch_smartrecruiters,
+    "workday": _fetch_workday,
+    "ashby": _fetch_ashby,
+    "teamtailor": _fetch_teamtailor,
+    "recruitee": _fetch_recruitee,
+    "join": _fetch_join,
 }
 
 
