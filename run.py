@@ -193,10 +193,14 @@ def main() -> None:
     # ------------------------------------------------------------------
     # Human-readable summary (stdout + log)
     # ------------------------------------------------------------------
+    pending_path = "pending_email.json"
+    has_pending = os.path.exists(pending_path) and not args.dry_run
+
     dry_label = " [DRY-RUN]" if args.dry_run else ""
     seed_label = " [SEEDING]" if is_first_run else ""
     email_status = (
         "yes" if emailed
+        else "queued (see pending_email.json)" if has_pending
         else "skipped (dry-run)" if args.dry_run
         else "skipped (first run)" if is_first_run
         else "no (0 new jobs)"
@@ -217,6 +221,14 @@ def main() -> None:
         f"  Log:                   {log_path}",
         "=" * 62,
     ]
+    if has_pending:
+        summary += [
+            "",
+            "NOTE: OAuth credentials not configured. Email saved to pending_email.json.",
+            "      When running via Claude Code, Claude will deliver it via the Gmail",
+            "      MCP connector after this script exits.",
+            "      For cron use: run setup_gmail_auth.py once to enable direct sending.",
+        ]
     print("\n".join(summary))
     log.info("Run complete.")
 

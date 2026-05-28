@@ -14,3 +14,6 @@ logs/cron.log
 
 # Spreadsheet (user places this; do not commit)
 companies.xlsx
+
+# Pending email queue (transient; created by gmail_send.py when OAuth is absent)
+pending_email.json
