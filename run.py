@@ -147,6 +147,7 @@ def main() -> None:
         update_state,
         send_digest,
         preview_digest,
+        pending_email_path,
     )
 
     is_first_run = not os.path.exists(args.state)
@@ -168,16 +169,20 @@ def main() -> None:
         log.info(f"New jobs to report: {len(new_jobs)}")
 
     emailed = False
+    pending_mcp_send = False
     if new_jobs and not is_first_run:
         if args.dry_run:
             preview_digest(new_jobs, unresolved_names, total_checked)
             log.info("[DRY-RUN] Email preview printed above; nothing sent.")
         else:
             try:
-                send_digest(new_jobs, unresolved_names, total_checked)
-                emailed = True
+                sent_directly = send_digest(new_jobs, unresolved_names, total_checked)
+                if sent_directly:
+                    emailed = True
+                else:
+                    pending_mcp_send = True
             except Exception as e:
-                log.error(f"Failed to send digest email: {e}")
+                log.error(f"Failed to prepare digest email: {e}")
 
     # ------------------------------------------------------------------
     # Update state (skip on dry-run and first-run seeding intentionally
@@ -196,7 +201,8 @@ def main() -> None:
     dry_label = " [DRY-RUN]" if args.dry_run else ""
     seed_label = " [SEEDING]" if is_first_run else ""
     email_status = (
-        "yes" if emailed
+        "yes (google-api)" if emailed
+        else "pending MCP send -- see state/pending_email.json" if pending_mcp_send
         else "skipped (dry-run)" if args.dry_run
         else "skipped (first run)" if is_first_run
         else "no (0 new jobs)"
@@ -219,6 +225,11 @@ def main() -> None:
     ]
     print("\n".join(summary))
     log.info("Run complete.")
+
+    if pending_mcp_send:
+        # Signal to the calling Claude Code session that an email is waiting.
+        # Claude will read state/pending_email.json and send via mcp__Gmail__create_draft.
+        print(f"\nMCP_EMAIL_PENDING:{pending_email_path()}")
 
 
 if __name__ == "__main__":

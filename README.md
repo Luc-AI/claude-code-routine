@@ -8,7 +8,7 @@ of new postings; no email when nothing is new.
 
 ## How it works
 
-1. Reads company list from `companies.xlsx` (sheet: "All Companies").
+1. Reads the company list from `companies.xlsx` (sheet: "All Companies").
 2. Discovers each company's careers page via domain probing and web search.
    Results are cached for 30 days in `cache/careers_map.json`.
 3. Fetches job listings using ATS-specific JSON APIs (Workday, Greenhouse,
@@ -16,7 +16,7 @@ of new postings; no email when nothing is new.
    falls back to HTML scraping.
 4. Filters listings through an allowlist/denylist matcher (see MATCHING.md).
 5. Diffs against `state/seen_jobs.json` to find genuinely new postings.
-6. Sends a single digest email via the Gmail API if new roles are found.
+6. Sends a single digest email if new roles are found (see "Email sending" below).
 
 ---
 
@@ -34,22 +34,50 @@ pip install -r requirements.txt
 
 ### 2. Place the company spreadsheet
 
-Copy `companies.xlsx` into the repo root. The routine reads the sheet
-named **"All Companies"** and auto-detects the header row by looking for a
-cell containing the text "Company".
+Copy `companies.xlsx` into the repo root. The routine reads the sheet named
+**"All Companies"** and auto-detects the header row by looking for a cell
+containing the text "Company".
 
-### 3. Authenticate Gmail (one-time setup)
+### 3. Email sending
 
-The routine sends email via the Gmail API using OAuth2.
+Two modes are supported. Use whichever fits your setup.
+
+#### Mode A -- Claude Code Routine (recommended, no credential setup)
+
+Run the watcher as a Claude Code agent. The agent calls `python run.py`,
+which writes the digest to `state/pending_email.json` when new jobs are
+found. Claude then sends it via the Gmail MCP connector already authenticated
+in your Claude Code environment using `mcp__Gmail__create_draft`.
+
+Schedule example using GitHub Actions:
+
+```yaml
+# .github/workflows/job-watcher.yml
+on:
+  schedule:
+    - cron: "0 6 * * *"   # 06:00 UTC = 07:00 or 08:00 Zurich depending on DST
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run job watcher via Claude Code
+        run: claude-code run "Check for new PM/PO jobs using run.py and send digest"
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+```
+
+#### Mode B -- Standalone cron job (requires one-time OAuth setup)
+
+If you want the Python script to send email directly without Claude in the loop:
 
 **a) Create Google Cloud credentials:**
 
-1. Go to https://console.cloud.google.com/ and create (or select) a project.
-2. Enable the **Gmail API** for the project.
+1. Go to https://console.cloud.google.com/ and create or select a project.
+2. Enable the **Gmail API**.
 3. Go to "Credentials" -> "Create credentials" -> "OAuth 2.0 Client IDs".
 4. Choose application type: **Desktop app**.
 5. Download the JSON file and save it to `~/.config/gm_credentials.json`.
-   (Or set the `GMAIL_CREDENTIALS_PATH` environment variable to a different path.)
 
 **b) Run the auth flow once:**
 
@@ -59,6 +87,17 @@ python setup_gmail_auth.py
 
 A browser window opens for Google sign-in. After approval, a token is saved
 to `~/.config/gm_token.json`. The cron job refreshes this token automatically.
+
+**c) Add the crontab line:**
+
+```
+0 7 * * * TZ=Europe/Zurich /path/to/.venv/bin/python /path/to/claude-code-routine/run.py >> /path/to/claude-code-routine/logs/cron.log 2>&1
+```
+
+This runs the watcher every day at 07:00 Swiss time (Europe/Zurich).
+
+**Idempotency:** Running the script twice in one day is safe. The second run
+finds all jobs already in state and sends no email.
 
 ### 4. First seeding run
 
@@ -83,50 +122,38 @@ python run.py --dry-run
 
 ---
 
-## Scheduling (cron)
-
-Add the following line to your crontab (`crontab -e`):
-
-```
-0 7 * * * TZ=Europe/Zurich /path/to/.venv/bin/python /path/to/claude-code-routine/run.py >> /path/to/claude-code-routine/logs/cron.log 2>&1
-```
-
-This runs the watcher every day at 07:00 Swiss time.
-
-**Idempotency:** Running the script twice in one day is safe. The second run
-finds all jobs already in state and sends no email.
-
-**Environment variables (optional overrides):**
-
-| Variable | Default | Purpose |
-|---|---|---|
-| `GMAIL_TOKEN_PATH` | `~/.config/gm_token.json` | OAuth token location |
-| `GMAIL_CREDENTIALS_PATH` | `~/.config/gm_credentials.json` | OAuth client secrets |
-
----
-
 ## File structure
 
 ```
 claude-code-routine/
-  companies.xlsx          <- you place this here
-  load_companies.py       <- reads the spreadsheet
-  resolve_careers.py      <- discovers career pages and ATS type
-  fetch_jobs.py           <- fetches listings from each ATS
-  match.py                <- PM/PO title allowlist/denylist matcher
-  notify.py               <- state diff and email composition
-  gmail_send.py           <- Gmail API send helper
-  setup_gmail_auth.py     <- one-time OAuth setup
-  run.py                  <- main orchestrator (--dry-run flag here)
-  requirements.txt        <- pinned dependencies
-  MATCHING.md             <- human-readable matching rules
+  companies.xlsx            <- you place this here
+  load_companies.py         <- reads the spreadsheet
+  resolve_careers.py        <- discovers career pages and ATS type
+  fetch_jobs.py             <- fetches listings from each ATS
+  match.py                  <- PM/PO title allowlist/denylist matcher
+  notify.py                 <- state diff and email composition
+  gmail_send.py             <- send helper (google-api or pending-file)
+  setup_gmail_auth.py       <- one-time OAuth setup (Mode B only)
+  run.py                    <- main orchestrator (--dry-run flag here)
+  requirements.txt          <- pinned dependencies
+  MATCHING.md               <- human-readable matching rules
   cache/
-    careers_map.json      <- resolved career URLs (30-day cache)
+    careers_map.json        <- resolved career URLs (30-day cache)
   state/
-    seen_jobs.json        <- previously notified job IDs
+    seen_jobs.json          <- previously notified job IDs
+    pending_email.json      <- email waiting for MCP send (cleared after send)
   logs/
-    run_<timestamp>.log   <- one log file per run
+    run_<timestamp>.log     <- one log file per run
 ```
+
+---
+
+## Environment variables (optional overrides)
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `GMAIL_TOKEN_PATH` | `~/.config/gm_token.json` | OAuth token (Mode B) |
+| `GMAIL_CREDENTIALS_PATH` | `~/.config/gm_credentials.json` | OAuth client secrets (Mode B) |
 
 ---
 
@@ -153,3 +180,19 @@ Companies whose career page could not be resolved appear in:
 
 To force re-resolution of a specific company, delete its entry from
 `cache/careers_map.json` and re-run.
+
+---
+
+## ATS platforms covered
+
+| ATS | Detection method | API used |
+|---|---|---|
+| Greenhouse | URL pattern `boards.greenhouse.io/<token>` | `boards-api.greenhouse.io/v1/boards/<token>/jobs` |
+| Lever | URL pattern `jobs.lever.co/<token>` | `api.lever.co/v0/postings/<token>?mode=json` |
+| Personio | Subdomain `<token>.jobs.personio.de` | `/search.json` or `/xml` feed |
+| SmartRecruiters | URL pattern `careers.smartrecruiters.com/<token>` | `api.smartrecruiters.com/v1/companies/<token>/postings` |
+| Workday | `<tenant>.<dc>.myworkdayjobs.com/<site>` | POST to `wday/cxs/<tenant>/<site>/jobs` |
+| Ashby | URL pattern `jobs.ashbyhq.com/<token>` | `api.ashbyhq.com/posting-api/job-board/<token>` |
+| Teamtailor | Subdomain `<token>.teamtailor.com` | `<base>/jobs.json` |
+| Recruitee | Subdomain `<token>.recruitee.com` | `<base>/api/offers` |
+| Generic HTML | Fallback when no ATS detected | BeautifulSoup scrape |

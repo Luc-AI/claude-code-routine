@@ -23,6 +23,8 @@ import os
 from collections import defaultdict
 from datetime import date, timedelta
 
+from gmail_send import PENDING_EMAIL_PATH, clear_pending
+
 log = logging.getLogger(__name__)
 
 RECIPIENT = "heer.luca@gmail.com"
@@ -149,17 +151,32 @@ def _compose_digest(
 # Public interface
 # -----------------------------------------------------------------------
 
+def pending_email_path() -> str:
+    return PENDING_EMAIL_PATH
+
+
 def send_digest(
     new_jobs: list[dict],
     unresolved_companies: list[str],
     total_checked: int,
-) -> None:
-    """Compose and send the digest email. Raises on send failure."""
-    from gmail_send import send_email  # import here to keep dry-run clean
+) -> bool:
+    """
+    Compose and dispatch the digest. Returns True if sent via google-api,
+    False if written to pending file (MCP send required by Claude).
+    """
+    from gmail_send import send_email
 
     subject, body = _compose_digest(new_jobs, unresolved_companies, total_checked)
-    send_email(RECIPIENT, subject, body)
-    log.info(f"Digest sent: {len(new_jobs)} new job(s) -> {RECIPIENT}")
+    sent = send_email(RECIPIENT, subject, body)
+    if sent:
+        log.info(f"Digest sent via google-api: {len(new_jobs)} new job(s) -> {RECIPIENT}")
+        clear_pending()
+    else:
+        log.info(
+            f"Digest queued in {PENDING_EMAIL_PATH}: {len(new_jobs)} new job(s). "
+            "Claude Code will send it via the Gmail MCP connector."
+        )
+    return sent
 
 
 def preview_digest(

@@ -10,7 +10,9 @@ lxml==5.3.0
 # Web search (DuckDuckGo, no API key required)
 duckduckgo-search==6.3.7
 
-# Gmail API
+# Google API -- only needed for the standalone cron-job send path (no MCP).
+# When running as a Claude Code Routine, the Gmail MCP connector is used instead.
+# To use this path: run setup_gmail_auth.py once, then set GMAIL_TOKEN_PATH.
 google-api-python-client==2.148.0
 google-auth==2.37.0
 google-auth-httplib2==0.2.0
