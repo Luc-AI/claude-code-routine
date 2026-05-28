@@ -26,7 +26,6 @@ HEADERS = {
     ),
 }
 TIMEOUT = 20
-_today = date.today().isoformat
 
 
 # -----------------------------------------------------------------------
@@ -372,10 +371,14 @@ def fetch_jobs_for_company(resolved: dict) -> list[dict]:
         fetcher = _ATS_FETCHERS.get(ats)
         if fetcher:
             raw = fetcher(token)
-        elif ats == "generic_html" and url:
+        elif url:
+            # Generic HTML fallback: covers 'generic_html' and any unrecognised ATS
+            # (e.g. Join.com, SuccessFactors) where we at least have a careers URL.
+            if ats != "generic_html":
+                log.warning(f"{company}: ATS '{ats}' not directly supported; trying HTML fallback")
             raw = _fetch_generic_html(url)
         else:
-            log.warning(f"{company}: unhandled ATS type '{ats}'")
+            log.warning(f"{company}: ATS type '{ats}' unsupported and no fallback URL")
             return []
     except Exception as e:
         raise RuntimeError(f"{company} ({ats}): {e}") from e
