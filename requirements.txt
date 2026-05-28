@@ -10,7 +10,10 @@ lxml==5.3.0
 # Web search (DuckDuckGo, no API key required)
 duckduckgo-search==6.3.7
 
-# Gmail API
+# Gmail OAuth -- required only for standalone cron mode (GMAIL_SEND_MODE=oauth).
+# Claude Code on the web uses the Gmail MCP connector instead; these packages
+# are imported lazily inside gmail_send._send_oauth() and are never loaded in
+# the default file-based mode.
 google-api-python-client==2.148.0
 google-auth==2.37.0
 google-auth-httplib2==0.2.0

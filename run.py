@@ -193,14 +193,30 @@ def main() -> None:
     # ------------------------------------------------------------------
     # Human-readable summary (stdout + log)
     # ------------------------------------------------------------------
+    import gmail_send as _gs
+
     dry_label = " [DRY-RUN]" if args.dry_run else ""
     seed_label = " [SEEDING]" if is_first_run else ""
-    email_status = (
-        "yes" if emailed
-        else "skipped (dry-run)" if args.dry_run
-        else "skipped (first run)" if is_first_run
-        else "no (0 new jobs)"
-    )
+
+    pending_path = _gs.PENDING_EMAIL_PATH
+    pending_exists = os.path.exists(pending_path)
+
+    if _gs.GMAIL_SEND_MODE == "file" and emailed:
+        email_status = f"pending -> {pending_path}"
+    elif emailed:
+        email_status = "yes"
+    elif args.dry_run:
+        email_status = "skipped (dry-run)"
+    elif is_first_run:
+        email_status = "skipped (first run)"
+    else:
+        email_status = "no (0 new jobs)"
+
+    if pending_exists and not args.dry_run:
+        log.info(
+            f"PENDING_EMAIL_READY: {pending_path} -- "
+            "Claude Code Gmail connector should now create the draft."
+        )
 
     summary = [
         "",
