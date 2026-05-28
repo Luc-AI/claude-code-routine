@@ -13,6 +13,7 @@ import argparse
 import logging
 import os
 import sys
+import time
 from datetime import datetime
 
 # ---------------------------------------------------------------------------
@@ -119,6 +120,7 @@ def main() -> None:
         except Exception as e:
             fetch_errors.append((r["company"], str(e)))
             log.warning(f"  {r['company']:35s} FETCH ERROR: {e}")
+        time.sleep(1.0)  # polite delay between companies
 
     log.info(f"Total postings fetched: {len(all_jobs)}")
     if fetch_errors:

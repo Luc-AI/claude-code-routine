@@ -53,6 +53,8 @@ ATS_URL_PATTERNS = [
     (r"app\.recruitee\.com/o/([^/?#\s]+)", "recruitee", 1),
     (r"([\w-]+)\.recruitee\.com", "recruitee", 1),
     (r"([\w-]+)\.join\.com", "join", 1),
+    # SuccessFactors: detected but API requires auth -> falls back to generic HTML
+    (r"([\w-]+)\.successfactors\.(?:eu|com)", "successfactors", 1),
 ]
 
 CAREER_PAGE_PATHS = [
@@ -152,9 +154,11 @@ def _sniff_ats_from_page(url: str) -> tuple[str | None, object, bool]:
 
     soup = BeautifulSoup(resp.text, "lxml")
 
-    # Scan links
-    for tag in soup.find_all(["a", "iframe", "link"], href=True, src=True):
+    # Scan links -- check href OR src separately (find_all with both requires both)
+    for tag in soup.find_all(["a", "iframe", "link"]):
         href = tag.get("href") or tag.get("src") or ""
+        if not href:
+            continue
         ats, token = detect_ats_from_url(href)
         if ats:
             return ats, token, False
@@ -217,6 +221,11 @@ def _probe_domain_for_careers(company: str) -> str | None:
                 resp = requests.head(
                     url, headers=HEADERS, timeout=8, allow_redirects=True
                 )
+                # Some servers return 405 for HEAD but accept GET
+                if resp.status_code == 405:
+                    resp = requests.get(
+                        url, headers=HEADERS, timeout=8, allow_redirects=True
+                    )
                 if resp.status_code == 200:
                     return resp.url
             except requests.RequestException:

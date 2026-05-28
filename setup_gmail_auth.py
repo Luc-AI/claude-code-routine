@@ -48,10 +48,15 @@ def main() -> None:
         sys.exit(1)
 
     print(f"Using credentials: {CREDENTIALS_PATH}")
-    print("A browser window will open for Google sign-in...")
 
     flow = InstalledAppFlow.from_client_secrets_file(CREDENTIALS_PATH, SCOPES)
-    creds = flow.run_local_server(port=0)
+    try:
+        # Prefer local server (opens browser) if a display is available
+        creds = flow.run_local_server(port=0, open_browser=True)
+    except Exception:
+        # Headless fallback: prints a URL and waits for the auth code on stdin
+        print("No browser available -- using console auth flow.")
+        creds = flow.run_console()
 
     os.makedirs(os.path.dirname(TOKEN_PATH), exist_ok=True)
     with open(TOKEN_PATH, "w") as f:

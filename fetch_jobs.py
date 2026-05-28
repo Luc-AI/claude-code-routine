@@ -26,7 +26,6 @@ HEADERS = {
     ),
 }
 TIMEOUT = 20
-_today = date.today().isoformat
 
 
 # -----------------------------------------------------------------------
@@ -352,6 +351,8 @@ _ATS_FETCHERS = {
     "ashby": lambda t: _fetch_ashby(t),
     "teamtailor": lambda t: _fetch_teamtailor(t),
     "recruitee": lambda t: _fetch_recruitee(t),
+    # SuccessFactors API requires authentication; fall through to generic HTML
+    "successfactors": None,
 }
 
 
@@ -370,7 +371,11 @@ def fetch_jobs_for_company(resolved: dict) -> list[dict]:
 
     try:
         fetcher = _ATS_FETCHERS.get(ats)
-        if fetcher:
+        if ats in _ATS_FETCHERS and fetcher is None:
+            # Detected ATS has no API support (e.g. SuccessFactors); fall back to HTML
+            log.info(f"{company}: {ats} has no API fetcher, trying HTML fallback")
+            raw = _fetch_generic_html(url) if url else []
+        elif fetcher:
             raw = fetcher(token)
         elif ats == "generic_html" and url:
             raw = _fetch_generic_html(url)
