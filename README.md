@@ -16,7 +16,7 @@ of new postings; no email when nothing is new.
    falls back to HTML scraping.
 4. Filters listings through an allowlist/denylist matcher (see MATCHING.md).
 5. Diffs against `state/seen_jobs.json` to find genuinely new postings.
-6. Sends a single digest email via the Gmail API if new roles are found.
+6. Sends a single digest email via the Gmail connector if new roles are found.
 
 ---
 
@@ -38,20 +38,38 @@ Copy `companies.xlsx` into the repo root. The routine reads the sheet
 named **"All Companies"** and auto-detects the header row by looking for a
 cell containing the text "Company".
 
-### 3. Authenticate Gmail (one-time setup)
+### 3. Gmail: choose a send mode
 
-The routine sends email via the Gmail API using OAuth2.
+The routine supports two email backends, selected by the `GMAIL_SEND_MODE`
+environment variable.
+
+#### Mode A -- Gmail MCP connector (default, recommended for Claude Code)
+
+When `GMAIL_SEND_MODE` is unset or set to `connector`, the pipeline writes
+the prepared email to `state/pending_email.json`. Claude (running in the
+same session) then sends it via the pre-authenticated Gmail connector. No
+credentials to manage.
+
+This is the correct mode when running the watcher inside a Claude Code
+session on the web.
+
+#### Mode B -- Google OAuth (for standalone cron on a server)
+
+When `GMAIL_SEND_MODE=oauth`, the pipeline sends directly via the Gmail
+API using an OAuth token stored in `~/.config/gm_token.json`.
+
+One-time setup:
 
 **a) Create Google Cloud credentials:**
 
 1. Go to https://console.cloud.google.com/ and create (or select) a project.
 2. Enable the **Gmail API** for the project.
-3. Go to "Credentials" -> "Create credentials" -> "OAuth 2.0 Client IDs".
+3. Go to "Credentials" > "Create credentials" > "OAuth 2.0 Client IDs".
 4. Choose application type: **Desktop app**.
 5. Download the JSON file and save it to `~/.config/gm_credentials.json`.
-   (Or set the `GMAIL_CREDENTIALS_PATH` environment variable to a different path.)
+   (Or set `GMAIL_CREDENTIALS_PATH` to a different path.)
 
-**b) Run the auth flow once:**
+**b) Run the auth flow once on the server:**
 
 ```bash
 python setup_gmail_auth.py
@@ -70,7 +88,7 @@ subsequent runs trigger notifications for genuinely new postings.
 python run.py
 ```
 
-Expected output ending with `Email sent: skipped (first run)`.
+Expected output ending with `Email status: skipped (first run)`.
 
 ### 5. Dry-run mode
 
@@ -85,10 +103,18 @@ python run.py --dry-run
 
 ## Scheduling (cron)
 
+### Option A: Claude Code session (connector mode)
+
+Invoke `python run.py` from a scheduled Claude Code session. Claude reads
+`state/pending_email.json` after the run and dispatches the email via the
+Gmail connector. No extra credentials required.
+
+### Option B: Standalone server cron (OAuth mode)
+
 Add the following line to your crontab (`crontab -e`):
 
 ```
-0 7 * * * TZ=Europe/Zurich /path/to/.venv/bin/python /path/to/claude-code-routine/run.py >> /path/to/claude-code-routine/logs/cron.log 2>&1
+0 7 * * * TZ=Europe/Zurich GMAIL_SEND_MODE=oauth /path/to/.venv/bin/python /path/to/claude-code-routine/run.py >> /path/to/claude-code-routine/logs/cron.log 2>&1
 ```
 
 This runs the watcher every day at 07:00 Swiss time.
@@ -96,12 +122,13 @@ This runs the watcher every day at 07:00 Swiss time.
 **Idempotency:** Running the script twice in one day is safe. The second run
 finds all jobs already in state and sends no email.
 
-**Environment variables (optional overrides):**
+**Environment variables:**
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `GMAIL_TOKEN_PATH` | `~/.config/gm_token.json` | OAuth token location |
-| `GMAIL_CREDENTIALS_PATH` | `~/.config/gm_credentials.json` | OAuth client secrets |
+| `GMAIL_SEND_MODE` | `connector` | `connector` (MCP, Claude Code) or `oauth` (cron) |
+| `GMAIL_TOKEN_PATH` | `~/.config/gm_token.json` | OAuth token path (oauth mode only) |
+| `GMAIL_CREDENTIALS_PATH` | `~/.config/gm_credentials.json` | OAuth client secrets (setup only) |
 
 ---
 
@@ -109,23 +136,24 @@ finds all jobs already in state and sends no email.
 
 ```
 claude-code-routine/
-  companies.xlsx          <- you place this here
-  load_companies.py       <- reads the spreadsheet
-  resolve_careers.py      <- discovers career pages and ATS type
-  fetch_jobs.py           <- fetches listings from each ATS
-  match.py                <- PM/PO title allowlist/denylist matcher
-  notify.py               <- state diff and email composition
-  gmail_send.py           <- Gmail API send helper
-  setup_gmail_auth.py     <- one-time OAuth setup
-  run.py                  <- main orchestrator (--dry-run flag here)
-  requirements.txt        <- pinned dependencies
-  MATCHING.md             <- human-readable matching rules
+  companies.xlsx            <- you place this here
+  load_companies.py         <- reads the spreadsheet
+  resolve_careers.py        <- discovers career pages and ATS type
+  fetch_jobs.py             <- fetches listings from each ATS
+  match.py                  <- PM/PO title allowlist/denylist matcher
+  notify.py                 <- state diff and email composition
+  gmail_send.py             <- email backend (connector or OAuth)
+  setup_gmail_auth.py       <- one-time OAuth setup (oauth mode only)
+  run.py                    <- main orchestrator (--dry-run flag here)
+  requirements.txt          <- pinned dependencies
+  MATCHING.md               <- human-readable matching rules
   cache/
-    careers_map.json      <- resolved career URLs (30-day cache)
+    careers_map.json        <- resolved career URLs (30-day cache)
   state/
-    seen_jobs.json        <- previously notified job IDs
+    seen_jobs.json          <- previously notified job IDs
+    pending_email.json      <- email queued for connector send (transient)
   logs/
-    run_<timestamp>.log   <- one log file per run
+    run_<timestamp>.log     <- one log file per run
 ```
 
 ---

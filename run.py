@@ -191,16 +191,38 @@ def main() -> None:
         log.info("[DRY-RUN] State not written.")
 
     # ------------------------------------------------------------------
+    # If we wrote a pending email (connector mode), read it back so the
+    # caller (Claude in a web session) can dispatch it via Gmail MCP.
+    # ------------------------------------------------------------------
+    pending_email = None
+    if emailed:
+        from gmail_send import load_pending, clear_pending, MODE as GMAIL_MODE
+        if GMAIL_MODE != "oauth":
+            pending_email = load_pending()
+            if pending_email:
+                log.info(
+                    "PENDING_EMAIL_READY: subject='%s' to='%s'",
+                    pending_email.get("subject"),
+                    pending_email.get("to"),
+                )
+
+    # ------------------------------------------------------------------
     # Human-readable summary (stdout + log)
     # ------------------------------------------------------------------
     dry_label = " [DRY-RUN]" if args.dry_run else ""
     seed_label = " [SEEDING]" if is_first_run else ""
-    email_status = (
-        "yes" if emailed
-        else "skipped (dry-run)" if args.dry_run
-        else "skipped (first run)" if is_first_run
-        else "no (0 new jobs)"
-    )
+
+    gmail_mode = os.environ.get("GMAIL_SEND_MODE", "connector").lower()
+    if emailed and gmail_mode != "oauth":
+        email_status = "prepared (pending connector send)"
+    elif emailed:
+        email_status = "yes (OAuth)"
+    elif args.dry_run:
+        email_status = "skipped (dry-run)"
+    elif is_first_run:
+        email_status = "skipped (first run)"
+    else:
+        email_status = "no (0 new jobs)"
 
     summary = [
         "",
@@ -213,12 +235,15 @@ def main() -> None:
         f"  Total postings:        {len(all_jobs)}",
         f"  PM/PO matches:         {len(matched_jobs)}",
         f"  New (not seen before): {len(new_jobs)}",
-        f"  Email sent:            {email_status}",
+        f"  Email status:          {email_status}",
         f"  Log:                   {log_path}",
         "=" * 62,
     ]
     print("\n".join(summary))
     log.info("Run complete.")
+
+    # Return pending email dict so a calling Claude session can send it.
+    return pending_email
 
 
 if __name__ == "__main__":
